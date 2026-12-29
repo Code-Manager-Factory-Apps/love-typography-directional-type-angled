@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import Gallery from '../features/gallery/Gallery.jsx';
 import Learn from '../features/learn/Learn.jsx';
 import { lessons } from '../features/learn/lessons.ts';
 import Profile from '../features/profile/Profile.jsx';
@@ -9,27 +10,63 @@ import { paint } from '../features/studio/render.ts';
 import { loadFont } from './fonts';
 import * as entitlements from './entitlements';
 import { chooseLevel } from './levels';
-import { exportJSON, isComplete, reset, saveBoard } from './storage';
+import { exportJSON, isComplete, reset, saveBoard, storage } from './storage';
 
 vi.mock('./fonts', async (original) => ({ ...await original(), loadFont: vi.fn() }));
 
-const design = { text: 'Type', font: 'Inter', size: 40, weight: 700, tracking: 0,
-  leading: 1.2, casing: 'none', align: 'left', guides: false };
+const design = {
+  text: 'Type', font: 'Inter', size: 40, weight: 700, tracking: 0,
+  leading: 1.2, casing: 'none', align: 'left', guides: false,
+};
 let root, ctx;
 const find = (selector) => document.querySelector(selector);
 const render = (view) => act(async () => { root.render(view); });
 
+function createMockContext() {
+  const mock = {
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    fillStyle: '#151513',
+    strokeStyle: '#151513',
+    lineWidth: 1,
+    measureText: (text) => ({
+      width: String(text).length * 10,
+      actualBoundingBoxAscent: 28,
+      actualBoundingBoxDescent: 8,
+    }),
+  };
+  for (const name of [
+    'save', 'restore', 'beginPath', 'rect', 'clip', 'setTransform',
+    'fillRect', 'clearRect', 'strokeRect', 'translate', 'rotate',
+    'scale', 'moveTo', 'lineTo', 'arc', 'stroke', 'fill',
+    'fillText', 'setLineDash',
+  ]) {
+    mock[name] = vi.fn();
+  }
+  return mock;
+}
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn() });
+  const store = new Map();
+  vi.stubGlobal('localStorage', {
+    setItem: vi.fn((k, v) => store.set(k, v)),
+    getItem: vi.fn((k) => store.get(k) ?? null),
+    removeItem: vi.fn((k) => store.delete(k)),
+  });
   reset();
   document.body.innerHTML = '<div id="root"></div>';
   root = createRoot(find('#root'));
-  loadFont.mockResolvedValue({ family: 'typolab-test' });
-  ctx = { measureText: text => ({ width: text.length }), fillText: vi.fn() };
-  for (const name of ['save','restore','beginPath','rect','clip','setTransform','fillRect']) ctx[name] = vi.fn();
+  loadFont.mockResolvedValue({ family: 'typolab-test', dataUrl: '' });
+  ctx = createMockContext();
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+  if (typeof HTMLDialogElement !== 'undefined') {
+    HTMLDialogElement.prototype.showModal = vi.fn();
+    HTMLDialogElement.prototype.close = vi.fn();
+  }
 });
+
 afterEach(() => {
   act(() => root.unmount());
   vi.restoreAllMocks();
@@ -41,7 +78,7 @@ it('keeps drill feedback out of the quiz and links to the correct level', async 
   await render(<Learn id="hierarchy" />);
   expect(document.querySelectorAll('.drill-pair > span')).toHaveLength(6);
   expect(find('.lesson-back').hash).toBe('#learn/intermediate');
-  const drill = lessons.find(item => item.id === 'hierarchy').drill;
+  const drill = lessons.find((item) => item.id === 'hierarchy').drill;
   act(() => document.querySelectorAll('.drill-option')[drill.answer].click());
   act(() => find('.lesson-card .btn').click());
   expect(find('#quiz-title')).toBeTruthy();
@@ -82,6 +119,47 @@ it('keeps the file picker available on the glyph tab', async () => {
   expect(click).toHaveBeenCalled();
 });
 
+it('supports directional Studio controls, background swatches, and presets', async () => {
+  await render(<Studio presetId="diagonal-cascade" />);
+  expect(find('.studio-direction-panel')).toBeTruthy();
+  expect(find('.studio-aesthetic-panel')).toBeTruthy();
+  expect(find('.studio-sheet')?.getAttribute('data-direction')).toBe('cascade');
+
+  await act(async () => { find('[data-direction-btn="angled"]').click(); });
+  expect(find('.studio-sheet')?.getAttribute('data-direction')).toBe('angled');
+
+  await act(async () => { find('[data-bg-swatch="transparent"]').click(); });
+  expect(find('.studio-sheet')?.getAttribute('data-background')).toBe('transparent');
+
+  await act(async () => { find('[data-preset-id="ring-specimen"]').click(); });
+  expect(find('.studio-sheet')?.getAttribute('data-direction')).toBe('radial');
+  expect(find('.studio-sheet')?.getAttribute('data-background')).toBe('ink');
+  expect(find('#studio-text')?.value).toBe('TYPE IN EVERY DIRECTION');
+});
+
+it('resets per-letter offsets in Free mode', async () => {
+  await render(<Studio presetId="mad-grid-free" />);
+  expect(find('.studio-sheet')?.getAttribute('data-direction')).toBe('free');
+  await act(async () => { find('.studio-reset-letters').click(); });
+  await act(async () => { find('.studio-save').click(); });
+  const boards = storage.read().boards;
+  expect(boards).toHaveLength(1);
+  expect(boards[0].design.letterOffsets).toEqual({});
+});
+
+it('filters Gallery specimens by Direction tag', async () => {
+  await render(<Gallery />);
+  expect(find('.gallery-direction-chips')).toBeTruthy();
+  const allCards = document.querySelectorAll('.gallery-print');
+  expect(allCards.length).toBeGreaterThan(0);
+
+  await act(async () => { find('[data-direction-filter="radial"]').click(); });
+  const radialCards = Array.from(document.querySelectorAll('.gallery-print'));
+  expect(radialCards.length).toBeGreaterThan(0);
+  expect(radialCards.length).toBeLessThan(allCards.length);
+  expect(radialCards.every((el) => el.getAttribute('data-direction') === 'radial')).toBe(true);
+});
+
 it('draws text even if the font request fails', async () => {
   loadFont.mockRejectedValueOnce(new Error('offline'));
   await paint(document.createElement('canvas'), design);
@@ -99,4 +177,23 @@ it('keeps the backup URL live during the attached download click', () => {
   expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   vi.runAllTimers();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test');
+});
+
+it('renders Love Typography shell with 3-tab nav and no user-visible TypoLab', async () => {
+  act(() => root.unmount());
+  vi.resetModules();
+  window.location.hash = '#home';
+  await act(async () => {
+    await import('../main.js');
+  });
+  const navLinks = Array.from(document.querySelectorAll('#nav a'));
+  expect(navLinks).toHaveLength(3);
+  expect(navLinks.map((a) => [a.textContent.trim(), a.getAttribute('href')])).toEqual([
+    ['Learn', '#learn'],
+    ['Practise', '#practise'],
+    ['Research', '#research'],
+  ]);
+  expect(find('.brand-mark')?.getAttribute('href')).toBe('#home');
+  expect(find('.brand-mark')?.textContent).toContain('Love Typography');
+  expect(document.body.textContent).not.toMatch(/typolab/i);
 });

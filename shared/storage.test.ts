@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  defaultState, finish, importJSON, removeBoard, reset, saveBoard, setLevel,
-  storage, streak, useProgress,
+  DEFAULT_DESIGN, defaultState, exportJSON, finish, importJSON, normalizeDesign,
+  removeBoard, reset, saveBoard, setLevel, storage, streak, validateDesign,
+  type Design,
 } from './storage';
 import { checkEntitlement, FEATURES } from './entitlements';
 
-const design = {
-  text: 'TypoLab', font: 'Inter', weight: 500, size: 48, tracking: 1,
-  leading: 1.2, align: 'left' as const, casing: 'none' as const, guides: true,
+const design: Design = {
+  text: 'Love Typography', font: 'Inter', weight: 500, size: 48, tracking: 1,
+  leading: 1.2, align: 'left', casing: 'none', guides: true,
 };
 const jsonFile = (text: string) => ({ size: new TextEncoder().encode(text).byteLength, text: async () => text }) as File;
 
@@ -50,6 +51,63 @@ describe('local progress', () => {
     expect(storage.read().boards).toEqual([]);
   });
 
+  it('normalizes legacy 9-field designs and clones letter offsets', () => {
+    const normalized = normalizeDesign(design);
+    expect(normalized.direction).toBe(DEFAULT_DESIGN.direction);
+    expect(normalized.background).toBe('paper');
+    expect(normalized.frameGuides).toBe('none');
+    expect(normalized.accentElement).toBe('none');
+    expect(normalized.artboardAngle).toBe(0);
+    expect(normalized.letterOffsets).toEqual({});
+
+    const sourceOffsets = { 0: { dx: 12, dy: -6, angle: 15 } };
+    const withOffsets = normalizeDesign({ ...design, direction: 'free', letterOffsets: sourceOffsets });
+    sourceOffsets[0].dx = 999;
+    expect(withOffsets.letterOffsets[0]).toEqual({ dx: 12, dy: -6, angle: 15 });
+  });
+
+  it('validates and persists extended directional and aesthetic fields', async () => {
+    const directional: Design = {
+      ...design,
+      fontStyle: 'italic',
+      color: '#ff5325',
+      direction: 'radial',
+      angle: -15,
+      cascadeStepX: 30,
+      cascadeStepY: 20,
+      cascadeAngle: -10,
+      cascadeUnit: 'word',
+      cascadeDir: 'up',
+      verticalMode: 'cjk',
+      radialRadius: 170,
+      radialStartAngle: -90,
+      radialSweep: 360,
+      radialFlip: true,
+      mirrorMode: 'axis',
+      stackOrientation: 'cw',
+      stackGap: 24,
+      letterOffsets: { 1: { dx: 4, dy: -8, angle: 22 } },
+      background: 'transparent',
+      frameGuides: 'all',
+      accentElement: 'circle',
+      artboardAngle: -4,
+    };
+    const id = saveBoard(directional);
+    const saved = storage.read();
+    expect(saved.boards).toEqual([{ id, design: directional }]);
+    const json = JSON.stringify(saved);
+    reset();
+    await importJSON(jsonFile(json));
+    expect(storage.read()).toEqual(saved);
+  });
+
+  it('rejects invalid directional or aesthetic fields', () => {
+    expect(() => validateDesign({ ...design, direction: 'diagonal' })).toThrow();
+    expect(() => validateDesign({ ...design, radialRadius: 5 })).toThrow();
+    expect(() => validateDesign({ ...design, background: 'neon' })).toThrow();
+    expect(() => validateDesign({ ...design, letterOffsets: { 0: { dx: 1, dy: 2, angle: 999 } } })).toThrow();
+  });
+
   it('reloads persisted state and restores an exact valid import after reset', async () => {
     setLevel('Intermediate');
     finish('micro', 88, 91);
@@ -67,6 +125,20 @@ describe('local progress', () => {
     await expect(importJSON(jsonFile('x'.repeat(1_048_577)))).rejects.toThrow(/too large/);
     await expect(importJSON(jsonFile(JSON.stringify({ ...before, results: { nope: { drill: 1, quiz: 2 } } })))).rejects.toThrow();
     expect(storage.read()).toEqual(before);
+  });
+
+  it('exports progress under the Love Typography filename', () => {
+    vi.useFakeTimers();
+    const anchor = document.createElement('a');
+    const clickSpy = vi.spyOn(anchor, 'click').mockImplementation(() => {});
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => (tag === 'a' ? anchor : createElement(tag)));
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:love', revokeObjectURL: vi.fn() });
+
+    exportJSON();
+    expect(anchor.download).toBe('love-typography-progress.json');
+    expect(clickSpy).toHaveBeenCalled();
+    vi.runAllTimers();
   });
 
   it('reports write failures without changing the visible snapshot', () => {
