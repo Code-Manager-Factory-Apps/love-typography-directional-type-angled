@@ -4,21 +4,37 @@ import { checkEntitlement, requestUpgrade } from '../../shared/entitlements.ts';
 import { fonts, uploadFont } from '../../shared/fonts.ts';
 import { saveBoard, useProgress } from '../../shared/storage.ts';
 import { download, paint } from './render.ts';
+import { DEFAULT_DESIGN } from '../../shared/storage.ts';
+import { getPresetById } from './presets.ts';
+import { getSelectedRotateHandle, hitTestGlyph, isPointNear, sheetPointFromClient } from './directions.ts';
+import DirectionPanel from './DirectionPanel.jsx';
+import AestheticPanel from './AestheticPanel.jsx';
 import { glyphs, glyphName } from './glyphs.ts';
 import './studio.css';
 
-const initialDesign = { text: 'Typography is the craft\nof giving language a body.', font: 'Inter', weight: 700, size: 80, tracking: 0, leading: 1.15, align: 'left', casing: 'none', guides: false };
+const initialDesign = { ...DEFAULT_DESIGN, text: 'Typography is the craft\nof giving language a body.', font: 'Inter', weight: 700, size: 80 };
 
-export default function Studio({ boardId }) {
+function usablePresetDesign(preset) {
+  if (!preset) return null;
+  const font = fonts.find((entry) => entry.id.toLowerCase() === preset.design.font.toLowerCase());
+  return font ? { ...preset.design, font: font.id } : preset.design;
+}
+
+export default function Studio({ boardId, presetId }) {
   const progress = useProgress();
   const savedBoard = boardId ? progress.boards.find((board) => board.id === boardId) : null;
-  const [design, setDesign] = useState(() => savedBoard?.design ?? initialDesign);
+  const [design, setDesign] = useState(() => savedBoard?.design ?? usablePresetDesign(getPresetById(presetId)) ?? initialDesign);
   const [tab, setTab] = useState('type');
+  const [mobilePanel, setMobilePanel] = useState('direction');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [overflow, setOverflow] = useState(false);
   const [activeGlyph, setActiveGlyph] = useState('A');
+  const [selectedGlyphIndex, setSelectedGlyphIndex] = useState(null);
+  const [activePresetId, setActivePresetId] = useState(presetId ?? null);
   const canvasRef = useRef(null);
+  const layoutRef = useRef(null);
+  const gestureRef = useRef(null);
   const textareaRef = useRef(null);
   const fileRef = useRef(null);
   const rangeRef = useRef({ start: initialDesign.text.length, end: initialDesign.text.length });
@@ -39,15 +55,59 @@ export default function Studio({ boardId }) {
     const canvas = canvasRef.current;
     if (!canvas || missingLocal) return;
     let live = true;
-    paint(canvas, design).then(() => { if (live) setOverflow(false); }).catch((error) => {
+    const renderDesign = design.direction === 'mirror' && design.mirrorMode === 'axis' ? { ...design, mirrorMode: 'split' } : design;
+    paint(canvas, renderDesign, { selectedGlyphIndex }).then((layout) => { if (live) { layoutRef.current = layout; setOverflow(false); } }).catch((error) => {
       if (!live) return;
       setOverflow(error instanceof RangeError);
       if (!(error instanceof RangeError)) setNotice(error?.message || 'Could not render this font.');
     });
     return () => { live = false; };
-  }, [design, missingLocal]);
+  }, [design, missingLocal, selectedGlyphIndex]);
 
   const update = useCallback((key, value) => setDesign((previous) => ({ ...previous, [key]: value })), []);
+  const patch = useCallback((values) => setDesign((previous) => ({ ...previous, ...values })), []);
+  const applyPreset = (preset) => { setDesign(usablePresetDesign(preset)); setActivePresetId(preset.id); setSelectedGlyphIndex(null); setNotice(`${preset.name} composition applied.`); };
+  const resetLetters = () => { update('letterOffsets', {}); setSelectedGlyphIndex(null); };
+  const pointFor = (event) => sheetPointFromClient(canvasRef.current, event.clientX, event.clientY, design.artboardAngle ?? 0);
+  const onCanvasPointerDown = (event) => {
+    const canvas = canvasRef.current; const layout = layoutRef.current;
+    if (!canvas || !layout) return;
+    const point = pointFor(event);
+    if (design.direction === 'angled' && layout.rotateHandle && isPointNear(point.x, point.y, layout.rotateHandle.x, layout.rotateHandle.y, 36)) {
+      gestureRef.current = { kind: 'angle' }; canvas.setPointerCapture(event.pointerId); event.preventDefault(); return;
+    }
+    if (design.direction !== 'free') return;
+    const selected = layout.glyphs.find((glyph) => glyph.index === selectedGlyphIndex);
+    if (selected && isPointNear(point.x, point.y, ...Object.values(getSelectedRotateHandle(selected)), 20)) {
+      const offset = design.letterOffsets?.[selected.index] ?? { dx: 0, dy: 0, angle: 0 };
+      gestureRef.current = { kind: 'letter-angle', index: selected.index, startAngle: Math.atan2(point.y - selected.y, point.x - selected.x), base: offset, glyph: selected };
+      canvas.setPointerCapture(event.pointerId); event.preventDefault(); return;
+    }
+    const glyph = hitTestGlyph(layout, point.x, point.y);
+    if (glyph) {
+      setSelectedGlyphIndex(glyph.index);
+      const offset = design.letterOffsets?.[glyph.index] ?? { dx: 0, dy: 0, angle: 0 };
+      gestureRef.current = { kind: 'letter-move', index: glyph.index, start: point, base: offset };
+      canvas.setPointerCapture(event.pointerId); event.preventDefault();
+    }
+  };
+  const onCanvasPointerMove = (event) => {
+    const gesture = gestureRef.current; if (!gesture) return;
+    const point = pointFor(event);
+    if (gesture.kind === 'angle') {
+      const angle = Math.atan2(point.y - 250, point.x - 400) * 180 / Math.PI + 90;
+      update('angle', Math.max(-90, Math.min(90, Math.round(angle)))); return;
+    }
+    if (gesture.kind === 'letter-move') {
+      patch({ letterOffsets: { ...design.letterOffsets, [gesture.index]: { ...gesture.base, dx: gesture.base.dx + point.x - gesture.start.x, dy: gesture.base.dy + point.y - gesture.start.y } } }); return;
+    }
+    if (gesture.kind === 'letter-angle') {
+      const current = Math.atan2(point.y - gesture.glyph.y, point.x - gesture.glyph.x);
+      const delta = (current - gesture.startAngle) * 180 / Math.PI;
+      patch({ letterOffsets: { ...design.letterOffsets, [gesture.index]: { ...gesture.base, angle: gesture.base.angle + delta } } });
+    }
+  };
+  const onCanvasPointerUp = (event) => { gestureRef.current = null; if (canvasRef.current?.hasPointerCapture(event.pointerId)) canvasRef.current.releasePointerCapture(event.pointerId); };
   const rememberSelection = () => {
     const input = textareaRef.current;
     if (input) {
@@ -77,7 +137,8 @@ export default function Studio({ boardId }) {
   };
   const exportAs = (format) => gated('studio.export', async () => {
     setBusy(`Preparing ${format.toUpperCase()}…`); setNotice('');
-    try { await download(design, format); setNotice(`${format.toUpperCase()} downloaded.`); }
+    const exportDesign = design.direction === 'mirror' && design.mirrorMode === 'axis' ? { ...design, mirrorMode: 'split' } : design;
+    try { await download(exportDesign, format); setNotice(`${format.toUpperCase()} downloaded.`); }
     catch (error) { setNotice(error?.message || 'Export failed.'); }
     finally { setBusy(''); }
   });
@@ -107,16 +168,23 @@ export default function Studio({ boardId }) {
       <div className="studio-layout">
         <div className="studio-workspace">
           <div className="studio-sheet-wrap">
-            <div className="studio-sheet" aria-label="Live typography sheet">
-              <canvas ref={canvasRef} className="studio-canvas" aria-label="Rendered typography specimen" />
+            <div className="studio-sheet" data-direction={design.direction ?? 'straight'} data-background={design.background ?? 'paper'} aria-label="Live typography sheet">
+              <canvas ref={canvasRef} className="studio-canvas" aria-label="Rendered typography specimen" onPointerDown={onCanvasPointerDown} onPointerMove={onCanvasPointerMove} onPointerUp={onCanvasPointerUp} onPointerCancel={onCanvasPointerUp} />
+              {design.direction === 'angled' && <span className="studio-angle-handle" aria-hidden="true"><i /></span>}
               {missingLocal && <div className="studio-missing-font"><b>Local font unavailable</b><span>Reselect the font file to restore this board’s appearance.</span><button type="button" onClick={() => fileRef.current?.click()}>Reselect font</button></div>}
               {overflow && <span className="studio-clipped">Clipped to sheet · reduce size or text</span>}
             </div>
             <div className="studio-sheet-caption"><span>SPECIMEN / 800 × 500</span><span>{design.font} · {design.weight}{family === 'Arial' && !missingLocal && ' · Fallback preview'}</span></div>
           </div>
-          <div className="studio-mobile-tabs" role="tablist" aria-label="Studio controls">
-            <button type="button" role="tab" aria-selected={tab === 'type'} onClick={() => setTab('type')}>Type settings</button>
-            <button type="button" role="tab" aria-selected={tab === 'glyphs'} onClick={() => setTab('glyphs')}>Glyph drawer</button>
+          <div className="studio-mobile-tabs studio-panel-tabs" role="tablist" aria-label="Direction and aesthetic panels">
+            <button type="button" role="tab" aria-selected={mobilePanel === 'direction'} onClick={() => setMobilePanel('direction')}>Direction</button>
+            <button type="button" role="tab" aria-selected={mobilePanel === 'aesthetic'} onClick={() => setMobilePanel('aesthetic')}>Aesthetic</button>
+            <button type="button" role="tab" aria-selected={mobilePanel === 'type'} onClick={() => { setMobilePanel('type'); setTab('type'); }}>Type settings</button>
+            <button type="button" role="tab" aria-selected={mobilePanel === 'glyphs'} onClick={() => { setMobilePanel('glyphs'); setTab('glyphs'); }}>Glyphs</button>
+          </div>
+          <div className={`studio-panels ${mobilePanel === 'direction' ? 'show-direction' : ''} ${mobilePanel === 'aesthetic' ? 'show-aesthetic' : ''}`}>
+            <div className="studio-direction-wrap"><DirectionPanel design={design} onChange={update} onPatch={patch} selectedGlyphIndex={selectedGlyphIndex} onResetLetters={resetLetters} /></div>
+            <div className="studio-aesthetic-wrap"><AestheticPanel design={design} onChange={update} onPatch={patch} onApplyPreset={applyPreset} activePresetId={activePresetId} /></div>
           </div>
           <div className="studio-editor">
             <label htmlFor="studio-text" className="studio-label"><span>Your text</span><span>{design.text.length.toLocaleString()} / 10,000</span></label>
@@ -128,6 +196,8 @@ export default function Studio({ boardId }) {
             <div hidden={tab !== 'type'} className="studio-settings" role="tabpanel">
               <label className="studio-field studio-family"><span>Family</span><select value={font ? design.font : ''} onChange={(event) => { const selected = fonts.find((entry) => entry.id === event.target.value); if (selected) setDesign((previous) => ({ ...previous, font: selected.id, weight: selected.weights.includes(previous.weight) ? previous.weight : selected.weights[0] })); }}><option value="" disabled>Choose a font</option>{fonts.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.id.startsWith('local-') ? ' · local' : ''}</option>)}</select></label>
               <label className="studio-field"><span>Weight</span><select value={weights.includes(design.weight) ? design.weight : weights[0]} onChange={(event) => update('weight', Number(event.target.value))}>{weights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}</select></label>
+              <label className="studio-field"><span>Style</span><select value={design.fontStyle ?? 'normal'} onChange={(event) => update('fontStyle', event.target.value)}><option value="normal">Roman</option><option value="italic">Italic</option></select></label>
+              <label className="studio-field"><span>Ink colour</span><select value={design.color ?? '#151513'} onChange={(event) => update('color', event.target.value)}><option value="#151513">Black</option><option value="#f6f5ef">Paper</option><option value="#ff5325">Warm red</option><option value="#1d4ed8">Blue</option><option value="#1f5c3a">Green</option></select></label>
               <label className="studio-field"><span>Size <b>{design.size}px</b></span><input type="range" min="12" max="180" step="1" value={design.size} onChange={(event) => update('size', Number(event.target.value))} /></label>
               <label className="studio-field"><span>Tracking <b>{design.tracking}px</b></span><input type="range" min="-4" max="24" step="0.5" value={design.tracking} onChange={(event) => update('tracking', Number(event.target.value))} /></label>
               <label className="studio-field"><span>Leading <b>{design.leading.toFixed(2)}</b></span><input type="range" min="0.8" max="2" step="0.05" value={design.leading} onChange={(event) => update('leading', Number(event.target.value))} /></label>
