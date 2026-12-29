@@ -166,9 +166,12 @@ textarea {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  font-size: 18px;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 17px;
   font-weight: 900;
   letter-spacing: -0.03em;
+  line-height: 1;
+  white-space: nowrap;
   text-decoration: none;
   color: var(--ink);
 }
@@ -220,7 +223,7 @@ textarea {
   left: 0;
   z-index: 100;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--ink);
   background: var(--paper);
   padding-bottom: env(safe-area-inset-bottom, 0px);
