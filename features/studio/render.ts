@@ -1,347 +1,162 @@
 import { fonts, loadFont } from '../../shared/fonts';
 import type { Design } from '../../shared/storage';
-
-const SHEET_WIDTH = 800;
-const SHEET_HEIGHT = 500;
-const INSET = 40;
-const CONTENT_WIDTH = SHEET_WIDTH - INSET * 2;
-const CONTENT_HEIGHT = SHEET_HEIGHT - INSET * 2;
+import {
+  BACKGROUND_SWATCHES, SHEET_HEIGHT, SHEET_WIDTH, INSET,
+  computeLayout, getSelectedRotateHandle,
+  type DirectionalLayout, type PlacedGlyph,
+} from './directions';
 
 const PAPER = '#f6f5ef';
 const INK = '#151513';
 const ACCENT = '#ff5325';
 const RULE = '#c9c8c0';
-
-type MeasuredLine = {
-  text: string;
-  width: number;
-  x: number;
-  y: number;
-};
-
-type SheetLayout = {
-  lines: MeasuredLine[];
-  ascent: number;
-  descent: number;
-  xHeight: number;
-  overflow: boolean;
-};
-
 const paintTokens = new WeakMap<HTMLCanvasElement, number>();
 
+export type InteractiveState = { selectedGlyphIndex?: number | null; dragging?: boolean };
+
 function validateDesignBounds(d: Design): void {
-  if (typeof d.text !== 'string' || d.text.length > 10_000) {
-    throw new RangeError('Design text must be 10,000 characters or fewer.');
-  }
-  if (!Number.isFinite(d.size) || d.size < 12 || d.size > 180) {
-    throw new RangeError('Type size must be between 12 and 180 px.');
-  }
-  if (!Number.isFinite(d.tracking) || d.tracking < -4 || d.tracking > 24) {
-    throw new RangeError('Tracking must be between -4 and 24 px.');
-  }
-  if (!Number.isFinite(d.leading) || d.leading < 0.8 || d.leading > 2) {
-    throw new RangeError('Leading must be between 0.8 and 2.');
-  }
-  if (!Number.isFinite(d.weight) || d.weight < 100 || d.weight > 900) {
-    throw new RangeError('Font weight must be between 100 and 900.');
-  }
+  if (typeof d.text !== 'string' || d.text.length > 10_000) throw new RangeError('Design text must be 10,000 characters or fewer.');
+  if (!Number.isFinite(d.size) || d.size < 12 || d.size > 180) throw new RangeError('Type size must be between 12 and 180 px.');
+  if (!Number.isFinite(d.tracking) || d.tracking < -4 || d.tracking > 24) throw new RangeError('Tracking must be between -4 and 24 px.');
+  if (!Number.isFinite(d.leading) || d.leading < 0.8 || d.leading > 2) throw new RangeError('Leading must be between 0.8 and 2.');
+  if (!Number.isFinite(d.weight) || d.weight < 100 || d.weight > 900) throw new RangeError('Font weight must be between 100 and 900.');
 }
 
 function getResolvedWeight(fontId: string, requestedWeight: number): number {
   const entry = fonts.find((f) => f.id === fontId);
-  if (!entry || entry.weights.length === 0) return requestedWeight;
-  if (entry.weights.includes(requestedWeight)) return requestedWeight;
-  let best = entry.weights[0];
-  let bestDiff = Math.abs(best - requestedWeight);
-  for (const w of entry.weights) {
-    const diff = Math.abs(w - requestedWeight);
-    if (diff < bestDiff) {
-      best = w;
-      bestDiff = diff;
-    }
-  }
-  return best;
+  if (!entry || !entry.weights.length || entry.weights.includes(requestedWeight)) return requestedWeight;
+  return entry.weights.reduce((best, weight) => Math.abs(weight - requestedWeight) < Math.abs(best - requestedWeight) ? weight : best, entry.weights[0]);
 }
 
-function applyCasing(text: string, casing: Design['casing']): string {
-  if (casing === 'uppercase') return text.toUpperCase();
-  if (casing === 'lowercase') return text.toLowerCase();
-  return text;
+function backgroundColor(d: Design): string | null {
+  return BACKGROUND_SWATCHES.find((swatch) => swatch.id === (d.background ?? 'paper'))?.color ?? null;
 }
 
-function measureTrackedWidth(ctx: CanvasRenderingContext2D, text: string, tracking: number): number {
-  if (!text) return 0;
-  const chars = Array.from(text);
-  return ctx.measureText(text).width + Math.max(0, chars.length - 1) * tracking;
+function colorForInk(d: Design, background: string | null): string {
+  if ((!d.color || d.color.toLowerCase() === INK) && (background === INK || background === ACCENT)) return PAPER;
+  if (d.color) return d.color;
+  return INK;
 }
 
-function breakLongWord(
-  ctx: CanvasRenderingContext2D,
-  word: string,
-  tracking: number,
-  maxWidth: number,
-): string[] {
-  const chars = Array.from(word);
-  const parts: string[] = [];
-  let current = '';
-
-  for (const ch of chars) {
-    const candidate = current + ch;
-    if (current.length > 0 && measureTrackedWidth(ctx, candidate, tracking) > maxWidth) {
-      parts.push(current);
-      current = ch;
-    } else {
-      current = candidate;
-    }
-  }
-
-  if (current) {
-    parts.push(current);
-  }
-  return parts;
-}
-
-function wrapLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  tracking: number,
-  maxWidth: number,
-): string[] {
-  const paragraphs = text.split(/\r?\n/);
-  const lines: string[] = [];
-
-  for (const para of paragraphs) {
-    if (para === '') {
-      lines.push('');
-      continue;
-    }
-
-    const words = para.split(' ');
-    let current = '';
-
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (measureTrackedWidth(ctx, candidate, tracking) <= maxWidth) {
-        current = candidate;
-        continue;
-      }
-
-      if (current) {
-        lines.push(current);
-        current = '';
-      }
-
-      if (measureTrackedWidth(ctx, word, tracking) <= maxWidth) {
-        current = word;
-      } else {
-        const broken = breakLongWord(ctx, word, tracking, maxWidth);
-        for (let i = 0; i < broken.length - 1; i += 1) {
-          lines.push(broken[i]);
-        }
-        current = broken[broken.length - 1] ?? '';
-      }
-    }
-
-    if (current) {
-      lines.push(current);
-    }
-  }
-
-  return lines;
-}
-
-function layoutSheet(
-  ctx: CanvasRenderingContext2D,
-  d: Design,
-  family: string,
-  resolvedWeight: number,
-): SheetLayout {
-  ctx.font = `${resolvedWeight} ${d.size}px "${family}"`;
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-
-  const transformed = applyCasing(d.text, d.casing);
-  const rawLines = wrapLines(ctx, transformed, d.tracking, CONTENT_WIDTH);
-
-  const sampleMetrics = ctx.measureText('Hg');
-  const xMetrics = ctx.measureText('x');
-  const ascent = sampleMetrics.actualBoundingBoxAscent > 0
-    ? sampleMetrics.actualBoundingBoxAscent
-    : d.size * 0.72;
-  const descent = sampleMetrics.actualBoundingBoxDescent > 0
-    ? sampleMetrics.actualBoundingBoxDescent
-    : d.size * 0.22;
-  const xHeight = xMetrics.actualBoundingBoxAscent > 0
-    ? xMetrics.actualBoundingBoxAscent
-    : d.size * 0.52;
-
-  const lineHeight = d.size * d.leading;
-  const firstBaselineY = INSET + ascent;
-
-  const lines: MeasuredLine[] = rawLines.map((lineText, index) => {
-    const width = measureTrackedWidth(ctx, lineText, d.tracking);
-    let x = INSET;
-    if (d.align === 'center') {
-      x = INSET + (CONTENT_WIDTH - width) / 2;
-    } else if (d.align === 'right') {
-      x = INSET + CONTENT_WIDTH - width;
-    }
-    const y = firstBaselineY + index * lineHeight;
-    return { text: lineText, width, x, y };
-  });
-
-  const lastLine = lines[lines.length - 1];
-  const verticalOverflow = Boolean(lastLine && lastLine.y + descent > SHEET_HEIGHT - INSET + 0.5);
-  const horizontalOverflow = lines.some((line) => line.width > CONTENT_WIDTH + 0.5);
-
-  return {
-    lines,
-    ascent,
-    descent,
-    xHeight,
-    overflow: verticalOverflow || horizontalOverflow,
-  };
-}
-
-function drawGuides(
-  ctx: CanvasRenderingContext2D,
-  d: Design,
-  layout: SheetLayout,
-): void {
+function withCanvas(ctx: CanvasRenderingContext2D, d: Design, fn: () => void): void {
   ctx.save();
-  ctx.lineWidth = 1;
-
-  // Inset margin box
-  ctx.strokeStyle = RULE;
-  ctx.strokeRect(INSET + 0.5, INSET + 0.5, CONTENT_WIDTH - 1, CONTENT_HEIGHT - 1);
-
-  // Alignment anchor line
-  const alignX = d.align === 'center'
-    ? SHEET_WIDTH / 2
-    : d.align === 'right'
-      ? SHEET_WIDTH - INSET
-      : INSET;
-  ctx.strokeStyle = 'rgba(255, 83, 37, 0.35)';
-  ctx.beginPath();
-  ctx.moveTo(alignX + 0.5, INSET);
-  ctx.lineTo(alignX + 0.5, SHEET_HEIGHT - INSET);
-  ctx.stroke();
-
-  const guideLines = layout.lines.length > 0
-    ? layout.lines
-    : [{ text: '', width: 0, x: alignX, y: INSET + layout.ascent }];
-
-  for (const line of guideLines) {
-    if (line.y - layout.ascent > SHEET_HEIGHT - INSET) break;
-
-    // Ascender & descender rules
-    ctx.strokeStyle = RULE;
-    ctx.beginPath();
-    ctx.moveTo(INSET, line.y - layout.ascent);
-    ctx.lineTo(SHEET_WIDTH - INSET, line.y - layout.ascent);
-    ctx.moveTo(INSET, line.y + layout.descent);
-    ctx.lineTo(SHEET_WIDTH - INSET, line.y + layout.descent);
-    ctx.stroke();
-
-    // X-height rule (dashed)
-    ctx.save();
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = 'rgba(255, 83, 37, 0.55)';
-    ctx.beginPath();
-    ctx.moveTo(INSET, line.y - layout.xHeight);
-    ctx.lineTo(SHEET_WIDTH - INSET, line.y - layout.xHeight);
-    ctx.stroke();
-    ctx.restore();
-
-    // Baseline rule (solid accent)
-    ctx.strokeStyle = ACCENT;
-    ctx.beginPath();
-    ctx.moveTo(INSET, line.y);
-    ctx.lineTo(SHEET_WIDTH - INSET, line.y);
-    ctx.stroke();
-
-    // Measured line x marker on baseline
-    ctx.fillStyle = ACCENT;
-    ctx.fillRect(line.x - 2, line.y - 2, 4, 4);
+  const angle = Number(d.artboardAngle) || 0;
+  if (angle) {
+    ctx.translate(SHEET_WIDTH / 2, SHEET_HEIGHT / 2);
+    ctx.rotate(angle * Math.PI / 180);
+    ctx.translate(-SHEET_WIDTH / 2, -SHEET_HEIGHT / 2);
   }
-
+  fn();
   ctx.restore();
 }
 
-function drawTextLines(
-  ctx: CanvasRenderingContext2D,
-  d: Design,
-  family: string,
-  resolvedWeight: number,
-  lines: MeasuredLine[],
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(INSET, INSET, CONTENT_WIDTH, CONTENT_HEIGHT);
-  ctx.clip();
-
-  ctx.font = `${resolvedWeight} ${d.size}px "${family}"`;
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = INK;
-
-  for (const line of lines) {
-    if (!line.text) continue;
-    if (d.tracking === 0) {
-      ctx.fillText(line.text, line.x, line.y);
-    } else {
-      let cx = line.x;
-      for (const ch of Array.from(line.text)) {
-        ctx.fillText(ch, cx, line.y);
-        cx += ctx.measureText(ch).width + d.tracking;
-      }
-    }
+function drawBackground(ctx: CanvasRenderingContext2D, d: Design, checker: boolean): void {
+  const color = backgroundColor(d);
+  if (color) { ctx.fillStyle = color; ctx.fillRect(0, 0, SHEET_WIDTH, SHEET_HEIGHT); return; }
+  if (!checker) return;
+  const cell = 16;
+  for (let y = 0; y < SHEET_HEIGHT; y += cell) for (let x = 0; x < SHEET_WIDTH; x += cell) {
+    ctx.fillStyle = ((x / cell + y / cell) % 2 === 0) ? '#e5e5e5' : '#fafafa';
+    ctx.fillRect(x, y, cell, cell);
   }
+}
 
+function drawGuides(ctx: CanvasRenderingContext2D, d: Design, layout: DirectionalLayout): void {
+  const mode = d.frameGuides ?? 'none';
+  if (mode === 'none' && !d.guides) return;
+  ctx.save(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(29,78,120,.45)';
+  if (mode === 'margins' || mode === 'all') ctx.strokeRect(INSET + .5, INSET + .5, SHEET_WIDTH - INSET * 2 - 1, SHEET_HEIGHT - INSET * 2 - 1);
+  if (mode === 'crop' || mode === 'all') {
+    const m = 18; const x0 = INSET; const x1 = SHEET_WIDTH - INSET; const y0 = INSET; const y1 = SHEET_HEIGHT - INSET;
+    ctx.beginPath();
+    for (const x of [x0, x1]) for (const y of [y0, y1]) {
+      const sx = x === x0 ? -m : m; const sy = y === y0 ? -m : m;
+      ctx.moveTo(x + sx, y); ctx.lineTo(x - sx, y); ctx.moveTo(x, y + sy); ctx.lineTo(x, y - sy);
+    }
+    ctx.stroke();
+  }
+  if (d.guides) {
+    ctx.setLineDash([4, 5]); ctx.strokeStyle = 'rgba(255,83,37,.55)';
+    for (const line of layout.lines) {
+      const p1 = rotatePoint(line.x, line.y, 0, layout.centerX, layout.centerY);
+      ctx.beginPath(); ctx.moveTo(Math.max(0, p1.x), Math.max(0, p1.y));
+      if (layout.direction === 'radial') ctx.arc(layout.centerX, layout.centerY, layout.radial?.radius ?? 120, 0, Math.PI * 2);
+      else ctx.lineTo(SHEET_WIDTH - INSET, p1.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  if (layout.direction === 'radial' && layout.radial) {
+    ctx.strokeStyle = 'rgba(21,21,19,.25)'; ctx.beginPath(); ctx.arc(layout.centerX, layout.centerY, layout.radial.radius, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (layout.mirrorAxisX !== undefined) {
+    ctx.strokeStyle = 'rgba(255,83,37,.7)'; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(layout.mirrorAxisX, INSET); ctx.lineTo(layout.mirrorAxisX, SHEET_HEIGHT - INSET); ctx.stroke(); ctx.setLineDash([]);
+  }
   ctx.restore();
 }
 
-function renderToCanvas(
-  canvas: HTMLCanvasElement,
-  d: Design,
-  family: string,
-  resolvedWeight: number,
-  scale: number,
-  includeGuides: boolean,
-): SheetLayout {
-  const targetWidth = Math.round(SHEET_WIDTH * scale);
-  const targetHeight = Math.round(SHEET_HEIGHT * scale);
+function rotatePoint(x: number, y: number, angle: number, cx: number, cy: number): { x: number; y: number } {
+  const dx = x - cx; const dy = y - cy; const c = Math.cos(angle); const s = Math.sin(angle);
+  return { x: cx + dx * c - dy * s, y: cy + dx * s + dy * c };
+}
+
+function drawAccent(ctx: CanvasRenderingContext2D, d: Design, layout: DirectionalLayout): void {
+  const accent = d.accentElement ?? 'none'; if (accent === 'none') return;
+  const ink = colorForInk(d, backgroundColor(d)); const x = INSET; const y = SHEET_HEIGHT - INSET;
+  ctx.save(); ctx.strokeStyle = ACCENT; ctx.fillStyle = ACCENT; ctx.lineWidth = 2;
+  const bounds = layout.glyphs.reduce((b, g) => ({ minX: Math.min(b.minX, g.x), maxX: Math.max(b.maxX, g.x + g.width), minY: Math.min(b.minY, g.y - g.ascent), maxY: Math.max(b.maxY, g.y + g.descent) }), { minX: INSET, maxX: SHEET_WIDTH - INSET, minY: INSET, maxY: SHEET_HEIGHT - INSET });
+  if (accent === 'underline') { ctx.beginPath(); ctx.moveTo(bounds.minX, Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10)); ctx.lineTo(bounds.maxX, Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10)); ctx.stroke(); }
+  if (accent === 'rule-bar') ctx.fillRect(x, y - 5, 76, 5);
+  if (accent === 'circle') { ctx.beginPath(); ctx.arc(layout.centerX, layout.centerY, Math.max(38, Math.min(115, d.size * 1.1)), 0, Math.PI * 2); ctx.stroke(); }
+  if (accent === 'hairline-frame') { ctx.strokeStyle = ink; ctx.lineWidth = .7; ctx.strokeRect(22.5, 22.5, SHEET_WIDTH - 45, SHEET_HEIGHT - 45); }
+  if (accent === 'color-block') { ctx.save(); ctx.translate(SHEET_WIDTH - 96, 76); ctx.rotate(-.16); ctx.fillRect(-28, -18, 56, 36); ctx.restore(); }
+  ctx.restore();
+}
+
+function drawGlyph(ctx: CanvasRenderingContext2D, glyph: PlacedGlyph, family: string, weight: number, style: string, color: string): void {
+  if (!glyph.char.trim()) return;
+  ctx.save(); ctx.translate(glyph.x, glyph.y); ctx.rotate(glyph.angle);
+  ctx.scale(glyph.scaleX, glyph.scaleY); ctx.font = `${style} ${weight} ${glyph.fontSize}px "${family}"`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = color;
+  ctx.fillText(glyph.char, 0, 0); ctx.restore();
+}
+
+function drawSelection(ctx: CanvasRenderingContext2D, glyph: PlacedGlyph): void {
+  ctx.save(); ctx.translate(glyph.x, glyph.y); ctx.rotate(glyph.angle);
+  ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+  ctx.strokeRect(-4, -glyph.ascent - 4, glyph.width + 8, glyph.ascent + glyph.descent + 8); ctx.setLineDash([]);
+  const handle = getSelectedRotateHandle(glyph);
+  const dx = handle.x - glyph.x; const dy = handle.y - glyph.y;
+  const localX = dx * Math.cos(-glyph.angle) - dy * Math.sin(-glyph.angle);
+  const localY = dx * Math.sin(-glyph.angle) + dy * Math.cos(-glyph.angle);
+  ctx.beginPath(); ctx.moveTo(glyph.width / 2, -glyph.ascent - 4); ctx.lineTo(localX, localY); ctx.stroke();
+  ctx.fillStyle = '#1d4ed8'; ctx.beginPath(); ctx.arc(localX, localY, 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+}
+
+function renderToCanvas(canvas: HTMLCanvasElement, d: Design, family: string, resolvedWeight: number, scale: number, includeGuides: boolean, interactive?: InteractiveState, checker = false): DirectionalLayout {
+  const targetWidth = Math.round(SHEET_WIDTH * scale); const targetHeight = Math.round(SHEET_HEIGHT * scale);
   if (canvas.width !== targetWidth) canvas.width = targetWidth;
   if (canvas.height !== targetHeight) canvas.height = targetHeight;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Could not acquire 2D canvas context.');
-  }
-
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(0, 0, SHEET_WIDTH, SHEET_HEIGHT);
-
-  const layout = layoutSheet(ctx, d, family, resolvedWeight);
-  if (includeGuides) {
-    drawGuides(ctx, d, layout);
-  }
-  drawTextLines(ctx, d, family, resolvedWeight, layout.lines);
-
+  const ctx = canvas.getContext('2d'); if (!ctx) throw new Error('Could not acquire 2D canvas context.');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.clearRect(0, 0, SHEET_WIDTH, SHEET_HEIGHT);
+  const layout = computeLayout(ctx, d, family, resolvedWeight); const bg = backgroundColor(d); const ink = colorForInk(d, bg);
+  withCanvas(ctx, d, () => {
+    drawBackground(ctx, d, checker);
+    drawAccent(ctx, d, layout);
+    if (includeGuides) drawGuides(ctx, d, layout);
+    ctx.font = `${d.fontStyle ?? 'normal'} ${resolvedWeight} ${d.size}px "${family}"`;
+    for (const glyph of layout.glyphs) drawGlyph(ctx, glyph, family, resolvedWeight, d.fontStyle ?? 'normal', ink);
+    if (interactive?.selectedGlyphIndex != null) {
+      const selected = layout.glyphs.find((glyph) => glyph.index === interactive.selectedGlyphIndex);
+      if (selected) drawSelection(ctx, selected);
+    }
+    if (interactive?.dragging) { /* selection remains legible while touch dragging */ }
+  });
   return layout;
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function xmlEscape(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 function getFontFormat(dataUrl: string): 'woff2' | 'opentype' | 'truetype' {
@@ -350,103 +165,69 @@ function getFontFormat(dataUrl: string): 'woff2' | 'opentype' | 'truetype' {
   return 'woff2';
 }
 
-function buildSvgDocument(
-  d: Design,
-  family: string,
-  dataUrl: string,
-  resolvedWeight: number,
-  layout: SheetLayout,
-): string {
-  const svgNs = 'http://www.w3.org/2000/svg';
-  const doc = document.implementation.createDocument(svgNs, 'svg', null);
-  const svg = doc.documentElement;
-
-  svg.setAttribute('xmlns', svgNs);
-  svg.setAttribute('viewBox', `0 0 ${SHEET_WIDTH} ${SHEET_HEIGHT}`);
-  svg.setAttribute('width', String(SHEET_WIDTH));
-  svg.setAttribute('height', String(SHEET_HEIGHT));
-
-  const defs = doc.createElementNS(svgNs, 'defs');
-  const style = doc.createElementNS(svgNs, 'style');
-  style.setAttribute('type', 'text/css');
-  const format = getFontFormat(dataUrl);
-  style.textContent = `@font-face { font-family: '${family}'; src: url('${dataUrl}') format('${format}'); font-weight: ${resolvedWeight}; font-style: normal; }`;
-  defs.appendChild(style);
-  svg.appendChild(defs);
-
-  const bg = doc.createElementNS(svgNs, 'rect');
-  bg.setAttribute('width', String(SHEET_WIDTH));
-  bg.setAttribute('height', String(SHEET_HEIGHT));
-  bg.setAttribute('fill', PAPER);
-  svg.appendChild(bg);
-
-  const group = doc.createElementNS(svgNs, 'g');
-  group.setAttribute('fill', INK);
-  group.setAttribute('font-family', `'${family}'`);
-  group.setAttribute('font-size', String(d.size));
-  group.setAttribute('font-weight', String(resolvedWeight));
-  if (d.tracking !== 0) {
-    group.setAttribute('letter-spacing', `${d.tracking}px`);
+export function buildSvgDocument(d: Design, family: string, dataUrl: string, resolvedWeight: number, layout: DirectionalLayout): string {
+  const bg = backgroundColor(d); const ink = colorForInk(d, bg); const italic = d.fontStyle === 'italic' ? 'italic' : 'normal';
+  const face = dataUrl ? `@font-face{font-family:'${xmlEscape(family)}';src:url('${dataUrl}') format('${getFontFormat(dataUrl)}');font-weight:${resolvedWeight};font-style:${italic};}` : '';
+  const parts = [`<?xml version="1.0" encoding="UTF-8"?>`, `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${SHEET_WIDTH}" height="${SHEET_HEIGHT}" viewBox="0 0 ${SHEET_WIDTH} ${SHEET_HEIGHT}">`, `<defs><style>${face}</style></defs>`];
+  if (bg) parts.push(`<rect width="${SHEET_WIDTH}" height="${SHEET_HEIGHT}" fill="${bg}"/>`);
+  parts.push(`<g transform="rotate(${Number(d.artboardAngle) || 0} ${SHEET_WIDTH / 2} ${SHEET_HEIGHT / 2})">`);
+  const accent = d.accentElement ?? 'none';
+  if (accent === 'hairline-frame') parts.push(`<rect x="22.5" y="22.5" width="755" height="455" fill="none" stroke="${ink}" stroke-width=".7"/>`);
+  if (accent === 'rule-bar') parts.push(`<rect x="40" y="455" width="76" height="5" fill="${ACCENT}"/>`);
+  if (accent === 'color-block') parts.push(`<rect x="676" y="58" width="56" height="36" fill="${ACCENT}" transform="rotate(-9 704 76)"/>`);
+  if (accent === 'circle') parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${Math.max(38, Math.min(115, d.size * 1.1))}" fill="none" stroke="${ACCENT}" stroke-width="2"/>`);
+  const guideMode = d.frameGuides ?? 'none';
+  if (guideMode === 'margins' || guideMode === 'all') parts.push(`<rect x="${INSET + .5}" y="${INSET + .5}" width="${SHEET_WIDTH - INSET * 2 - 1}" height="${SHEET_HEIGHT - INSET * 2 - 1}" fill="none" stroke="${RULE}"/>`);
+  if (d.guides && layout.direction === 'radial' && layout.radial) parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${layout.radial.radius}" fill="none" stroke="#888" stroke-dasharray="4 5"/>`);
+  if (d.guides && layout.mirrorAxisX !== undefined) parts.push(`<path d="M${layout.mirrorAxisX} ${INSET}V${SHEET_HEIGHT - INSET}" stroke="${ACCENT}" stroke-dasharray="6 4"/>`);
+  if (d.guides && layout.direction !== 'radial') {
+    for (const line of layout.lines) {
+      const firstGlyph = layout.glyphs.find((glyph) => line.indices.includes(glyph.index));
+      if (!firstGlyph) continue;
+      const angle = firstGlyph.angle;
+      const length = Math.max(line.width, d.size);
+      const x2 = firstGlyph.x + Math.cos(angle) * length;
+      const y2 = firstGlyph.y + Math.sin(angle) * length;
+      parts.push(`<path d="M${firstGlyph.x} ${firstGlyph.y}L${x2} ${y2}" stroke="${ACCENT}" stroke-dasharray="4 5" opacity=".55"/>`);
+    }
   }
-
-  for (const line of layout.lines) {
-    if (!line.text) continue;
-    const textEl = doc.createElementNS(svgNs, 'text');
-    textEl.setAttribute('x', line.x.toFixed(2));
-    textEl.setAttribute('y', line.y.toFixed(2));
-    textEl.setAttribute('xml:space', 'preserve');
-    textEl.textContent = line.text;
-    group.appendChild(textEl);
+  const glyphs = layout.glyphs.map((g) => `<text x="0" y="0" transform="translate(${g.x.toFixed(3)} ${g.y.toFixed(3)}) rotate(${(g.angle * 180 / Math.PI).toFixed(4)}) scale(${g.scaleX} ${g.scaleY})" font-family="'${xmlEscape(family)}'" font-size="${g.fontSize}" font-weight="${resolvedWeight}" font-style="${italic}" letter-spacing="${Number(d.tracking) || 0}px" fill="${ink}">${xmlEscape(g.char)}</text>`).join('');
+  parts.push(glyphs);
+  if (accent === 'underline' && layout.glyphs.length) {
+    const minX = Math.min(...layout.glyphs.map((g) => g.x)); const maxX = Math.max(...layout.glyphs.map((g) => g.x + g.width)); const maxY = Math.max(...layout.glyphs.map((g) => g.y + g.descent));
+    parts.push(`<path d="M${minX} ${Math.min(SHEET_HEIGHT - INSET, maxY + 10)}H${maxX}" stroke="${ACCENT}" stroke-width="2"/>`);
   }
-
-  svg.appendChild(group);
-  return `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(svg)}`;
+  if (guideMode === 'crop' || guideMode === 'all') {
+    for (const x of [INSET, SHEET_WIDTH - INSET]) for (const y of [INSET, SHEET_HEIGHT - INSET]) {
+      const sx = x === INSET ? -18 : 18; const sy = y === INSET ? -18 : 18;
+      parts.push(`<path d="M${x + sx} ${y}H${x - sx}M${x} ${y + sy}V${y - sy}" stroke="${RULE}"/>`);
+    }
+  }
+  parts.push('</g></svg>');
+  return parts.join('');
 }
 
-export async function paint(canvas: HTMLCanvasElement, d: Design): Promise<void> {
-  validateDesignBounds(d);
-  const token = (paintTokens.get(canvas) ?? 0) + 1;
-  paintTokens.set(canvas, token);
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob); const link = document.createElement('a');
+  link.href = url; link.download = filename; link.style.display = 'none'; document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
-  const loaded = await loadFont(d.font, d.weight).catch(() => ({ family: 'Arial' }));
-  if (paintTokens.get(canvas) !== token) {
-    return;
-  }
-
-  const resolvedWeight = getResolvedWeight(d.font, d.weight);
-  const dpr = typeof window !== 'undefined'
-    ? Math.max(1, Math.min(window.devicePixelRatio || 1, 2))
-    : 1;
-
-  const layout = renderToCanvas(canvas, d, loaded.family, resolvedWeight, dpr, d.guides);
-  if (layout.overflow) {
-    throw new RangeError('Text overflows the 800x500 sheet.');
-  }
+export async function paint(canvas: HTMLCanvasElement, d: Design, interactive?: InteractiveState): Promise<DirectionalLayout> {
+  validateDesignBounds(d); const token = (paintTokens.get(canvas) ?? 0) + 1; paintTokens.set(canvas, token);
+  const loaded = await loadFont(d.font, d.weight).catch(() => ({ family: 'Arial', dataUrl: '' }));
+  if (paintTokens.get(canvas) !== token) return computeLayout(canvas.getContext('2d')!, d, loaded.family, getResolvedWeight(d.font, d.weight));
+  const dpr = typeof window !== 'undefined' ? Math.max(1, Math.min(window.devicePixelRatio || 1, 2)) : 1;
+  return renderToCanvas(canvas, d, loaded.family, getResolvedWeight(d.font, d.weight), dpr, true, interactive, true);
 }
 
 export async function download(d: Design, format: 'svg' | 'png'): Promise<void> {
-  validateDesignBounds(d);
-  const loaded = await loadFont(d.font, d.weight);
-  const resolvedWeight = getResolvedWeight(d.font, d.weight);
-
-  const offscreen = document.createElement('canvas');
-  const layout = renderToCanvas(offscreen, d, loaded.family, resolvedWeight, 2, false);
-  if (layout.overflow) {
-    throw new RangeError('Text overflows the 800x500 sheet and cannot be exported.');
-  }
-
+  validateDesignBounds(d); const loaded = await loadFont(d.font, d.weight); const resolvedWeight = getResolvedWeight(d.font, d.weight);
+  const offscreen = document.createElement('canvas'); const layout = renderToCanvas(offscreen, d, loaded.family, resolvedWeight, 2, true);
   if (format === 'png') {
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      offscreen.toBlob((result) => {
-        if (result) resolve(result);
-        else reject(new Error('Failed to encode PNG export.'));
-      }, 'image/png');
-    });
-    triggerBlobDownload(blob, 'typolab-sheet.png');
-    return;
+    const blob = await new Promise<Blob>((resolve, reject) => offscreen.toBlob((result) => result ? resolve(result) : reject(new Error('Failed to encode PNG export.')), 'image/png'));
+    triggerBlobDownload(blob, 'love-typography-sheet.png'); return;
   }
-
   const svgText = buildSvgDocument(d, loaded.family, loaded.dataUrl, resolvedWeight, layout);
-  const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
-  triggerBlobDownload(blob, 'typolab-sheet.svg');
+  triggerBlobDownload(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }), 'love-typography-sheet.svg');
 }
