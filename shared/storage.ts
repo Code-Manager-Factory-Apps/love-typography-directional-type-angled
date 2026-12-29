@@ -3,6 +3,32 @@ import { useSyncExternalStore } from 'react';
 export type Level = 'Beginner' | 'Intermediate' | 'Expert';
 export const LEVELS: readonly Level[] = ['Beginner', 'Intermediate', 'Expert'];
 
+export type DirectionMode =
+  | 'straight'
+  | 'angled'
+  | 'cascade'
+  | 'vertical'
+  | 'radial'
+  | 'mirror'
+  | 'stack'
+  | 'free';
+
+export type BackgroundSwatch = 'paper' | 'ink' | 'warm' | 'sand' | 'transparent';
+export type FrameGuideMode = 'none' | 'margins' | 'crop' | 'all';
+export type AccentElement =
+  | 'none'
+  | 'underline'
+  | 'rule-bar'
+  | 'circle'
+  | 'hairline-frame'
+  | 'color-block';
+
+export type LetterOffset = {
+  dx: number;
+  dy: number;
+  angle: number;
+};
+
 export type Design = {
   text: string;
   font: string;
@@ -13,7 +39,111 @@ export type Design = {
   align: 'left' | 'center' | 'right';
   casing: 'none' | 'uppercase' | 'lowercase';
   guides: boolean;
+  fontStyle?: 'normal' | 'italic';
+  color?: string;
+  direction?: DirectionMode;
+  angle?: number;
+  cascadeStepX?: number;
+  cascadeStepY?: number;
+  cascadeAngle?: number;
+  cascadeUnit?: 'word' | 'line';
+  cascadeDir?: 'down' | 'up';
+  verticalMode?: 'cjk' | 'rotated';
+  radialRadius?: number;
+  radialStartAngle?: number;
+  radialSweep?: number;
+  radialFlip?: boolean;
+  mirrorMode?: 'horizontal' | 'vertical' | 'axis';
+  stackOrientation?: 'cw' | 'ccw';
+  stackGap?: number;
+  letterOffsets?: Record<number, LetterOffset>;
+  background?: BackgroundSwatch;
+  frameGuides?: FrameGuideMode;
+  accentElement?: AccentElement;
+  artboardAngle?: number;
 };
+
+export type FullDesign = Required<Design>;
+
+export const DEFAULT_DESIGN: FullDesign = {
+  text: 'Typography is the craft\nof giving language a body.',
+  font: 'Inter',
+  weight: 700,
+  size: 80,
+  tracking: 0,
+  leading: 1.15,
+  align: 'left',
+  casing: 'none',
+  guides: false,
+  fontStyle: 'normal',
+  color: '#151513',
+  direction: 'straight',
+  angle: 0,
+  cascadeStepX: 28,
+  cascadeStepY: 36,
+  cascadeAngle: 0,
+  cascadeUnit: 'word',
+  cascadeDir: 'down',
+  verticalMode: 'cjk',
+  radialRadius: 150,
+  radialStartAngle: -90,
+  radialSweep: 180,
+  radialFlip: false,
+  mirrorMode: 'axis',
+  stackOrientation: 'cw',
+  stackGap: 16,
+  letterOffsets: {},
+  background: 'paper',
+  frameGuides: 'none',
+  accentElement: 'none',
+  artboardAngle: 0,
+};
+
+function cloneLetterOffsets(offsets?: Record<number, LetterOffset>): Record<number, LetterOffset> {
+  if (!offsets) return {};
+  const copy: Record<number, LetterOffset> = {};
+  for (const [key, offset] of Object.entries(offsets)) {
+    copy[Number(key)] = { dx: offset.dx, dy: offset.dy, angle: offset.angle };
+  }
+  return copy;
+}
+
+/** Fill all optional directional and aesthetic fields with deterministic defaults. */
+export function normalizeDesign(d: Design): FullDesign {
+  return {
+    text: d.text,
+    font: d.font,
+    weight: d.weight,
+    size: d.size,
+    tracking: d.tracking,
+    leading: d.leading,
+    align: d.align,
+    casing: d.casing,
+    guides: d.guides,
+    fontStyle: d.fontStyle ?? DEFAULT_DESIGN.fontStyle,
+    color: d.color ?? DEFAULT_DESIGN.color,
+    direction: d.direction ?? DEFAULT_DESIGN.direction,
+    angle: d.angle ?? DEFAULT_DESIGN.angle,
+    cascadeStepX: d.cascadeStepX ?? DEFAULT_DESIGN.cascadeStepX,
+    cascadeStepY: d.cascadeStepY ?? DEFAULT_DESIGN.cascadeStepY,
+    cascadeAngle: d.cascadeAngle ?? DEFAULT_DESIGN.cascadeAngle,
+    cascadeUnit: d.cascadeUnit ?? DEFAULT_DESIGN.cascadeUnit,
+    cascadeDir: d.cascadeDir ?? DEFAULT_DESIGN.cascadeDir,
+    verticalMode: d.verticalMode ?? DEFAULT_DESIGN.verticalMode,
+    radialRadius: d.radialRadius ?? DEFAULT_DESIGN.radialRadius,
+    radialStartAngle: d.radialStartAngle ?? DEFAULT_DESIGN.radialStartAngle,
+    radialSweep: d.radialSweep ?? DEFAULT_DESIGN.radialSweep,
+    radialFlip: d.radialFlip ?? DEFAULT_DESIGN.radialFlip,
+    mirrorMode: d.mirrorMode ?? DEFAULT_DESIGN.mirrorMode,
+    stackOrientation: d.stackOrientation ?? DEFAULT_DESIGN.stackOrientation,
+    stackGap: d.stackGap ?? DEFAULT_DESIGN.stackGap,
+    letterOffsets: cloneLetterOffsets(d.letterOffsets),
+    background: d.background ?? DEFAULT_DESIGN.background,
+    frameGuides: d.frameGuides ?? DEFAULT_DESIGN.frameGuides,
+    accentElement: d.accentElement ?? DEFAULT_DESIGN.accentElement,
+    artboardAngle: d.artboardAngle ?? DEFAULT_DESIGN.artboardAngle,
+  };
+}
 
 export type State = {
   version: 1;
@@ -55,26 +185,154 @@ function isDate(value: unknown): value is string {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-function validateDesign(value: unknown): Design {
+const DIRECTION_MODE_SET = new Set<string>([
+  'straight', 'angled', 'cascade', 'vertical', 'radial', 'mirror', 'stack', 'free',
+]);
+const BACKGROUND_SWATCH_SET = new Set<string>(['paper', 'ink', 'warm', 'sand', 'transparent']);
+const FRAME_GUIDE_SET = new Set<string>(['none', 'margins', 'crop', 'all']);
+const ACCENT_ELEMENT_SET = new Set<string>([
+  'none', 'underline', 'rule-bar', 'circle', 'hairline-frame', 'color-block',
+]);
+const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(rgb|hsl)a?\([^)]+\)|[a-zA-Z]{2,20})$/;
+
+function assertFiniteRange(value: unknown, min: number, max: number, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new TypeError(`Invalid ${label}.`);
+  }
+  return value;
+}
+
+function assertOneOf<T extends string>(value: unknown, allowed: Set<string> | readonly T[], label: string): T {
+  const valid = allowed instanceof Set ? allowed.has(value as string) : allowed.includes(value as T);
+  if (typeof value !== 'string' || !valid) {
+    throw new TypeError(`Invalid ${label}.`);
+  }
+  return value as T;
+}
+
+function validateLetterOffsets(value: unknown): Record<number, LetterOffset> {
+  if (!isRecord(value)) throw new TypeError('Invalid letter offsets.');
+  const entries = Object.entries(value);
+  if (entries.length > 10_000) throw new TypeError('Too many letter offsets.');
+  const out: Record<number, LetterOffset> = {};
+  for (const [key, entry] of entries) {
+    if (!/^\d+$/.test(key) || !isRecord(entry)) {
+      throw new TypeError('Invalid letter offset entry.');
+    }
+    out[Number(key)] = {
+      dx: assertFiniteRange(entry.dx, -2000, 2000, 'letter offset dx'),
+      dy: assertFiniteRange(entry.dy, -2000, 2000, 'letter offset dy'),
+      angle: assertFiniteRange(entry.angle, -360, 360, 'letter offset angle'),
+    };
+  }
+  return out;
+}
+
+/** Validate a legacy 9-field or extended directional/aesthetic design object. */
+export function validateDesign(value: unknown): Design {
   if (!isRecord(value)) throw new TypeError('Invalid board design.');
   const { text, font, weight, size, tracking, leading, align, casing, guides } = value;
   if (typeof text !== 'string' || text.length > 10_000) throw new TypeError('Design text must be 10,000 characters or fewer.');
   if (typeof font !== 'string' || font.length < 1 || font.length > 200 || /^data:/i.test(font)) {
     throw new TypeError('Invalid font reference. Font files cannot be stored in progress JSON.');
   }
-  if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 100 || weight > 900) throw new TypeError('Invalid font weight.');
-  if (typeof size !== 'number' || !Number.isFinite(size) || size < 12 || size > 180) throw new TypeError('Invalid type size.');
-  if (typeof tracking !== 'number' || !Number.isFinite(tracking) || tracking < -4 || tracking > 24) throw new TypeError('Invalid tracking.');
-  if (typeof leading !== 'number' || !Number.isFinite(leading) || leading < 0.8 || leading > 2) throw new TypeError('Invalid leading.');
+  assertFiniteRange(weight, 100, 900, 'font weight');
+  assertFiniteRange(size, 12, 180, 'type size');
+  assertFiniteRange(tracking, -4, 24, 'tracking');
+  assertFiniteRange(leading, 0.8, 2, 'leading');
   if (align !== 'left' && align !== 'center' && align !== 'right') throw new TypeError('Invalid alignment.');
   if (casing !== 'none' && casing !== 'uppercase' && casing !== 'lowercase') throw new TypeError('Invalid casing.');
   if (typeof guides !== 'boolean') throw new TypeError('Invalid guide setting.');
-  return { text, font, weight, size, tracking, leading, align, casing, guides };
+
+  const out: Design = {
+    text,
+    font,
+    weight: weight as number,
+    size: size as number,
+    tracking: tracking as number,
+    leading: leading as number,
+    align,
+    casing,
+    guides,
+  };
+
+  if (value.fontStyle !== undefined) {
+    out.fontStyle = assertOneOf(value.fontStyle, ['normal', 'italic'] as const, 'font style');
+  }
+  if (value.color !== undefined) {
+    if (typeof value.color !== 'string' || value.color.length > 64 || !COLOR_RE.test(value.color.trim())) {
+      throw new TypeError('Invalid color.');
+    }
+    out.color = value.color.trim();
+  }
+  if (value.direction !== undefined) {
+    out.direction = assertOneOf<DirectionMode>(value.direction, DIRECTION_MODE_SET, 'direction mode');
+  }
+  if (value.angle !== undefined) {
+    out.angle = assertFiniteRange(value.angle, -180, 180, 'angle');
+  }
+  if (value.cascadeStepX !== undefined) {
+    out.cascadeStepX = assertFiniteRange(value.cascadeStepX, -400, 400, 'cascade step X');
+  }
+  if (value.cascadeStepY !== undefined) {
+    out.cascadeStepY = assertFiniteRange(value.cascadeStepY, -400, 400, 'cascade step Y');
+  }
+  if (value.cascadeAngle !== undefined) {
+    out.cascadeAngle = assertFiniteRange(value.cascadeAngle, -180, 180, 'cascade angle');
+  }
+  if (value.cascadeUnit !== undefined) {
+    out.cascadeUnit = assertOneOf(value.cascadeUnit, ['word', 'line'] as const, 'cascade unit');
+  }
+  if (value.cascadeDir !== undefined) {
+    out.cascadeDir = assertOneOf(value.cascadeDir, ['down', 'up'] as const, 'cascade direction');
+  }
+  if (value.verticalMode !== undefined) {
+    out.verticalMode = assertOneOf(value.verticalMode, ['cjk', 'rotated'] as const, 'vertical mode');
+  }
+  if (value.radialRadius !== undefined) {
+    out.radialRadius = assertFiniteRange(value.radialRadius, 20, 500, 'radial radius');
+  }
+  if (value.radialStartAngle !== undefined) {
+    out.radialStartAngle = assertFiniteRange(value.radialStartAngle, -360, 360, 'radial start angle');
+  }
+  if (value.radialSweep !== undefined) {
+    out.radialSweep = assertFiniteRange(value.radialSweep, -360, 360, 'radial sweep');
+  }
+  if (value.radialFlip !== undefined) {
+    if (typeof value.radialFlip !== 'boolean') throw new TypeError('Invalid radial flip setting.');
+    out.radialFlip = value.radialFlip;
+  }
+  if (value.mirrorMode !== undefined) {
+    out.mirrorMode = assertOneOf(value.mirrorMode, ['horizontal', 'vertical', 'axis'] as const, 'mirror mode');
+  }
+  if (value.stackOrientation !== undefined) {
+    out.stackOrientation = assertOneOf(value.stackOrientation, ['cw', 'ccw'] as const, 'stack orientation');
+  }
+  if (value.stackGap !== undefined) {
+    out.stackGap = assertFiniteRange(value.stackGap, -40, 200, 'stack gap');
+  }
+  if (value.letterOffsets !== undefined) {
+    out.letterOffsets = validateLetterOffsets(value.letterOffsets);
+  }
+  if (value.background !== undefined) {
+    out.background = assertOneOf<BackgroundSwatch>(value.background, BACKGROUND_SWATCH_SET, 'background swatch');
+  }
+  if (value.frameGuides !== undefined) {
+    out.frameGuides = assertOneOf<FrameGuideMode>(value.frameGuides, FRAME_GUIDE_SET, 'frame guides');
+  }
+  if (value.accentElement !== undefined) {
+    out.accentElement = assertOneOf<AccentElement>(value.accentElement, ACCENT_ELEMENT_SET, 'accent element');
+  }
+  if (value.artboardAngle !== undefined) {
+    out.artboardAngle = assertFiniteRange(value.artboardAngle, -180, 180, 'artboard angle');
+  }
+
+  return out;
 }
 
 function validateState(value: unknown): State {
   if (!isRecord(value) || value.version !== 1 || !LEVELS.includes(value.level as Level)) {
-    throw new TypeError('Unsupported or malformed TypoLab progress file.');
+    throw new TypeError('Unsupported or malformed Love Typography progress file.');
   }
   if (!isRecord(value.results)) throw new TypeError('Invalid lesson results.');
   const results: State['results'] = {};
@@ -130,7 +388,14 @@ export const storage: StorageAdapter = {
 
 function freezeState(value: State): State {
   for (const result of Object.values(value.results)) Object.freeze(result);
-  for (const board of value.boards) { Object.freeze(board.design); Object.freeze(board); }
+  for (const board of value.boards) {
+    if (board.design.letterOffsets) {
+      for (const offset of Object.values(board.design.letterOffsets)) Object.freeze(offset);
+      Object.freeze(board.design.letterOffsets);
+    }
+    Object.freeze(board.design);
+    Object.freeze(board);
+  }
   Object.freeze(value.results);
   Object.freeze(value.days);
   Object.freeze(value.boards);
@@ -214,7 +479,7 @@ export function exportJSON(): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'typolab-progress.json';
+  anchor.download = 'love-typography-progress.json';
   document.body.appendChild(anchor);
   try {
     anchor.click();
