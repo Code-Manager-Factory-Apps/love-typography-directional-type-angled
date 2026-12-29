@@ -4,6 +4,21 @@ import { LEVELS, isComplete, exportJSON, importJSON, removeBoard, reset, streak,
 import { lessons } from '../learn/lessons.ts';
 import './profile.css';
 
+const DIRECTION_LABELS = {
+  straight: 'Straight',
+  angled: 'Angled',
+  cascade: 'Cascade',
+  vertical: 'Vertical',
+  radial: 'Radial',
+  mirror: 'Mirror',
+  stack: 'Stack',
+  free: 'Free',
+};
+
+function directionLabelFor(design) {
+  return DIRECTION_LABELS[design?.direction || 'straight'] || 'Straight';
+}
+
 function BoardSample({ design }) {
   const family = useFontFamily(design.font, design.weight);
   return <span className="profile-board-sample" style={{ fontFamily: family, fontWeight: design.weight, fontSize: `clamp(20px, ${Math.min(design.size, 58)}px, 58px)`, letterSpacing: `${design.tracking}px`, lineHeight: design.leading, textAlign: design.align, textTransform: design.casing }}>{design.text || 'A specimen in progress'}</span>;
@@ -81,21 +96,24 @@ export default function Profile() {
 
       <section className="profile-board" aria-labelledby="profile-board-title">
         <header className="profile-section-head"><div><p className="kicker">Saved in this browser</p><h2 id="profile-board-title">Studio board</h2></div><span>{progress.boards.length} {progress.boards.length === 1 ? 'specimen' : 'specimens'}</span></header>
-        {progress.boards.length ? <div className="profile-board-grid">{progress.boards.map(({ id, design }, index) => (
+        {progress.boards.length ? <div className="profile-board-grid">{progress.boards.map(({ id, design }, index) => {
+          const directionLabel = directionLabelFor(design);
+          return (
           <article className="profile-board-card" key={id}>
-            <a className="profile-board-open" href={`#studio/${encodeURIComponent(id)}`} aria-label={`Open saved specimen ${index + 1} in Studio`}>
+            <a className="profile-board-open" href={`#studio/${encodeURIComponent(id)}`} aria-label={`Open saved ${directionLabel.toLowerCase()} specimen ${index + 1} in Studio`}>
               <span className="profile-board-index">Specimen / {String(index + 1).padStart(2, '0')}</span>
               <BoardSample design={design} />
-              <span className="profile-board-meta">{design.font} · {design.size}px</span>
+              <span className="profile-board-meta">{directionLabel} · {design.font} · {design.size}px</span>
             </a>
             <div className="profile-board-actions"><a href={`#studio/${encodeURIComponent(id)}`}>Open in Studio <span aria-hidden="true">↗</span></a><button type="button" onClick={() => handleDelete(id, design.text)}>Delete</button></div>
           </article>
-        ))}</div> : <div className="profile-empty-board"><p>No saved specimens yet.</p><a href="#studio" className="btn">Make your first specimen <span aria-hidden="true">→</span></a></div>}
+          );
+        })}</div> : <div className="profile-empty-board"><p>No saved specimens yet.</p><a href="#studio" className="btn">Make your first specimen <span aria-hidden="true">→</span></a></div>}
       </section>
 
       <section className="profile-backup" aria-labelledby="profile-backup-title">
         <div className="profile-backup-copy"><p className="kicker">Keep a copy / Bring it along</p><h2 id="profile-backup-title">Your archive<br />belongs to you.</h2><p>Export a backup file or restore one you saved earlier. Your practice stays in this browser until you move it.</p></div>
-        <div className="profile-backup-actions"><button className="btn" type="button" onClick={() => { try { exportJSON(); setStatus('Progress backup downloaded.'); } catch (error) { setStatus(error instanceof Error ? `Export failed: ${error.message}` : 'Export failed.'); } }}>Download backup <span aria-hidden="true">↓</span></button><button type="button" className="profile-secondary-btn" onClick={() => inputRef.current?.click()} disabled={busy}>Import backup <span aria-hidden="true">↑</span></button><input ref={inputRef} className="profile-file-input" type="file" accept="application/json,.json" onChange={handleImport} aria-label="Choose a TypoLab progress backup file" /></div>
+        <div className="profile-backup-actions"><button className="btn" type="button" onClick={() => { try { exportJSON(); setStatus('Progress backup downloaded.'); } catch (error) { setStatus(error instanceof Error ? `Export failed: ${error.message}` : 'Export failed.'); } }}>Download backup <span aria-hidden="true">↓</span></button><button type="button" className="profile-secondary-btn" onClick={() => inputRef.current?.click()} disabled={busy}>Import backup <span aria-hidden="true">↑</span></button><input ref={inputRef} className="profile-file-input" type="file" accept="application/json,.json" onChange={handleImport} aria-label="Choose a Love Typography progress backup file" /></div>
       </section>
 
       <footer className="profile-reset"><span>Start over with a clear page.</span><button type="button" onClick={handleReset}>Reset archive</button></footer>
