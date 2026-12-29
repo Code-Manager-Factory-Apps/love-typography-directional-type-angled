@@ -6,7 +6,10 @@ import { saveBoard, useProgress } from '../../shared/storage.ts';
 import { download, paint } from './render.ts';
 import { DEFAULT_DESIGN } from '../../shared/storage.ts';
 import { getPresetById } from './presets.ts';
-import { getSelectedRotateHandle, hitTestGlyph, isPointNear, sheetPointFromClient } from './directions.ts';
+import {
+  INSET, SHEET_HEIGHT, SHEET_WIDTH,
+  getSelectedRotateHandle, hitTestGlyph, isPointNear, sheetPointFromClient, viewportPointFromSheet,
+} from './directions.ts';
 import DirectionPanel from './DirectionPanel.jsx';
 import AestheticPanel from './AestheticPanel.jsx';
 import { glyphs, glyphName } from './glyphs.ts';
@@ -55,8 +58,7 @@ export default function Studio({ boardId, presetId }) {
     const canvas = canvasRef.current;
     if (!canvas || missingLocal) return;
     let live = true;
-    const renderDesign = design.direction === 'mirror' && design.mirrorMode === 'axis' ? { ...design, mirrorMode: 'split' } : design;
-    paint(canvas, renderDesign, { selectedGlyphIndex }).then((layout) => { if (live) { layoutRef.current = layout; setOverflow(false); } }).catch((error) => {
+    paint(canvas, design, { selectedGlyphIndex }).then((layout) => { if (live) { layoutRef.current = layout; setOverflow(Boolean(layout.overflow)); } }).catch((error) => {
       if (!live) return;
       setOverflow(error instanceof RangeError);
       if (!(error instanceof RangeError)) setNotice(error?.message || 'Could not render this font.');
@@ -68,6 +70,10 @@ export default function Studio({ boardId, presetId }) {
   const patch = useCallback((values) => setDesign((previous) => ({ ...previous, ...values })), []);
   const applyPreset = (preset) => { setDesign(usablePresetDesign(preset)); setActivePresetId(preset.id); setSelectedGlyphIndex(null); setNotice(`${preset.name} composition applied.`); };
   const resetLetters = () => { update('letterOffsets', {}); setSelectedGlyphIndex(null); };
+  const angleHandleStyle = useMemo(() => {
+    const pos = viewportPointFromSheet(SHEET_WIDTH / 2, INSET / 2, design.artboardAngle ?? 0);
+    return { left: `${(pos.x / SHEET_WIDTH) * 100}%`, top: `${(pos.y / SHEET_HEIGHT) * 100}%` };
+  }, [design.artboardAngle]);
   const pointFor = (event) => sheetPointFromClient(canvasRef.current, event.clientX, event.clientY, design.artboardAngle ?? 0);
   const onCanvasPointerDown = (event) => {
     const canvas = canvasRef.current; const layout = layoutRef.current;
@@ -78,10 +84,13 @@ export default function Studio({ boardId, presetId }) {
     }
     if (design.direction !== 'free') return;
     const selected = layout.glyphs.find((glyph) => glyph.index === selectedGlyphIndex);
-    if (selected && isPointNear(point.x, point.y, ...Object.values(getSelectedRotateHandle(selected)), 20)) {
-      const offset = design.letterOffsets?.[selected.index] ?? { dx: 0, dy: 0, angle: 0 };
-      gestureRef.current = { kind: 'letter-angle', index: selected.index, startAngle: Math.atan2(point.y - selected.y, point.x - selected.x), base: offset, glyph: selected };
-      canvas.setPointerCapture(event.pointerId); event.preventDefault(); return;
+    if (selected) {
+      const handle = getSelectedRotateHandle(selected);
+      if (isPointNear(point.x, point.y, handle.x, handle.y, 24)) {
+        const offset = design.letterOffsets?.[selected.index] ?? { dx: 0, dy: 0, angle: 0 };
+        gestureRef.current = { kind: 'letter-angle', index: selected.index, startAngle: Math.atan2(point.y - selected.y, point.x - selected.x), base: offset, glyph: selected };
+        canvas.setPointerCapture(event.pointerId); event.preventDefault(); return;
+      }
     }
     const glyph = hitTestGlyph(layout, point.x, point.y);
     if (glyph) {
@@ -95,16 +104,29 @@ export default function Studio({ boardId, presetId }) {
     const gesture = gestureRef.current; if (!gesture) return;
     const point = pointFor(event);
     if (gesture.kind === 'angle') {
-      const angle = Math.atan2(point.y - 250, point.x - 400) * 180 / Math.PI + 90;
+      const angle = Math.atan2(point.y - SHEET_HEIGHT / 2, point.x - SHEET_WIDTH / 2) * 180 / Math.PI + 90;
       update('angle', Math.max(-90, Math.min(90, Math.round(angle)))); return;
     }
     if (gesture.kind === 'letter-move') {
-      patch({ letterOffsets: { ...design.letterOffsets, [gesture.index]: { ...gesture.base, dx: gesture.base.dx + point.x - gesture.start.x, dy: gesture.base.dy + point.y - gesture.start.y } } }); return;
+      setDesign((previous) => ({
+        ...previous,
+        letterOffsets: {
+          ...previous.letterOffsets,
+          [gesture.index]: { ...gesture.base, dx: gesture.base.dx + point.x - gesture.start.x, dy: gesture.base.dy + point.y - gesture.start.y },
+        },
+      }));
+      return;
     }
     if (gesture.kind === 'letter-angle') {
       const current = Math.atan2(point.y - gesture.glyph.y, point.x - gesture.glyph.x);
       const delta = (current - gesture.startAngle) * 180 / Math.PI;
-      patch({ letterOffsets: { ...design.letterOffsets, [gesture.index]: { ...gesture.base, angle: gesture.base.angle + delta } } });
+      setDesign((previous) => ({
+        ...previous,
+        letterOffsets: {
+          ...previous.letterOffsets,
+          [gesture.index]: { ...gesture.base, angle: gesture.base.angle + delta },
+        },
+      }));
     }
   };
   const onCanvasPointerUp = (event) => { gestureRef.current = null; if (canvasRef.current?.hasPointerCapture(event.pointerId)) canvasRef.current.releasePointerCapture(event.pointerId); };
@@ -137,8 +159,7 @@ export default function Studio({ boardId, presetId }) {
   };
   const exportAs = (format) => gated('studio.export', async () => {
     setBusy(`Preparing ${format.toUpperCase()}…`); setNotice('');
-    const exportDesign = design.direction === 'mirror' && design.mirrorMode === 'axis' ? { ...design, mirrorMode: 'split' } : design;
-    try { await download(exportDesign, format); setNotice(`${format.toUpperCase()} downloaded.`); }
+    try { await download(design, format); setNotice(`${format.toUpperCase()} downloaded.`); }
     catch (error) { setNotice(error?.message || 'Export failed.'); }
     finally { setBusy(''); }
   });
@@ -170,7 +191,7 @@ export default function Studio({ boardId, presetId }) {
           <div className="studio-sheet-wrap">
             <div className="studio-sheet" data-direction={design.direction ?? 'straight'} data-background={design.background ?? 'paper'} aria-label="Live typography sheet">
               <canvas ref={canvasRef} className="studio-canvas" aria-label="Rendered typography specimen" onPointerDown={onCanvasPointerDown} onPointerMove={onCanvasPointerMove} onPointerUp={onCanvasPointerUp} onPointerCancel={onCanvasPointerUp} />
-              {design.direction === 'angled' && <span className="studio-angle-handle" aria-hidden="true"><i /></span>}
+              {design.direction === 'angled' && <span className="studio-angle-handle" style={angleHandleStyle} aria-hidden="true"><i /></span>}
               {missingLocal && <div className="studio-missing-font"><b>Local font unavailable</b><span>Reselect the font file to restore this board’s appearance.</span><button type="button" onClick={() => fileRef.current?.click()}>Reselect font</button></div>}
               {overflow && <span className="studio-clipped">Clipped to sheet · reduce size or text</span>}
             </div>

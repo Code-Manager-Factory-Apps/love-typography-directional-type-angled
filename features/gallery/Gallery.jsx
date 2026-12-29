@@ -302,7 +302,7 @@ export default function Gallery() {
           closely read.
         </h1>
         <p className="gallery-deck">
-          Eighteen live specimens set in open-licensed faces. Filter by level, concept, or direction to study what each typographic decision does.
+          Eighteen original typographic studies set in open-licensed faces. Filter by level, concept, or direction to study what each typographic decision does.
         </p>
       </header>
 
@@ -483,6 +483,7 @@ export default function Gallery() {
                 </div>
 
                 <footer className="gallery-print-foot">
+                  <span className="gallery-provenance">{item.provenance}</span>
                   <span className="gallery-font-label">
                     {item.secondaryFontId
                       ? `${item.fontId} + ${item.secondaryFontId}`
@@ -518,7 +519,7 @@ export default function Gallery() {
 
       <aside className="gallery-reading-rail" aria-labelledby="reading-rail-title">
         <div className="gallery-rail-head">
-          <p className="kicker">FURTHER READING / VERIFIED ARCHIVES</p>
+          <p className="kicker">FURTHER READING / REFERENCE ARCHIVES</p>
           <h2 id="reading-rail-title">External specimen references</h2>
         </div>
         <ul className="gallery-rail-list">

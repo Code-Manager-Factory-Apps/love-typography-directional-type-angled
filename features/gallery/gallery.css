@@ -407,6 +407,12 @@
   border-top-color: rgba(246, 245, 239, 0.25);
 }
 
+#gallery .gallery-provenance {
+  flex-basis: 100%;
+  font-size: 0.76rem;
+  opacity: 0.72;
+}
+
 #gallery .gallery-font-label {
   opacity: 0.78;
 }

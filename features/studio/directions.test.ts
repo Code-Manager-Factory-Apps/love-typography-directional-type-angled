@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_DESIGN, type Design } from '../../shared/storage';
+import { DEFAULT_DESIGN, validateDesign, type Design } from '../../shared/storage';
 import {
   DIRECTION_MODES,
+  INSET,
   SHEET_HEIGHT,
   SHEET_WIDTH,
   computeLayout,
+  getSelectedRotateHandle,
+  sheetPointFromClient,
+  viewportPointFromSheet,
 } from './directions';
+import { STUDIO_PRESETS } from './presets';
 import { buildSvgDocument } from './render';
+import { SPECIMENS } from '../gallery/data';
 
 function makeMockCtx(charWidth = 20): CanvasRenderingContext2D {
   return {
@@ -39,6 +45,12 @@ describe('computeLayout across all 8 direction modes', () => {
     expect(DIRECTION_MODES).toEqual([
       'straight', 'angled', 'cascade', 'vertical', 'radial', 'mirror', 'stack', 'free',
     ]);
+  });
+
+  it('validates every studio preset for saving', () => {
+    for (const preset of STUDIO_PRESETS) {
+      expect(() => validateDesign(preset.design)).not.toThrow();
+    }
   });
 
   it('lays out straight text horizontally with zero glyph angle', () => {
@@ -75,19 +87,34 @@ describe('computeLayout across all 8 direction modes', () => {
     expect(secondWord.y).toBe(firstWord.y + 40);
   });
 
-  it('supports both upright (cjk) and rotated vertical modes', () => {
-    const ctx = makeMockCtx();
-    const upright = computeLayout(ctx, { ...base, text: 'ABC', direction: 'vertical', verticalMode: 'cjk' }, 'Inter', 700);
+  it('supports upright (cjk) and glyph-width-spaced rotated vertical modes', () => {
+    const variableCtx = {
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      measureText: (text: string) => ({
+        width: text === 'I' ? 8 : text.length * 24,
+        actualBoundingBoxAscent: 24,
+        actualBoundingBoxDescent: 8,
+      }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const upright = computeLayout(variableCtx, { ...base, text: 'ABC', direction: 'vertical', verticalMode: 'cjk' }, 'Inter', 700);
     expect(upright.glyphs.every((g) => g.angle === 0)).toBe(true);
     expect(upright.glyphs[1].y).toBeGreaterThan(upright.glyphs[0].y);
-    expect(upright.glyphs[0].x).toBe(SHEET_WIDTH / 2);
+    expect(upright.glyphs[0].x + upright.glyphs[0].width / 2).toBeCloseTo(SHEET_WIDTH / 2, 5);
 
-    const rotated = computeLayout(ctx, { ...base, text: 'ABC', direction: 'vertical', verticalMode: 'rotated' }, 'Inter', 700);
+    const rotated = computeLayout(variableCtx, { ...base, text: 'IW', direction: 'vertical', verticalMode: 'rotated', tracking: 4 }, 'Inter', 700);
     expect(rotated.glyphs.every((g) => Math.abs(g.angle - Math.PI / 2) < 1e-6)).toBe(true);
-    expect(rotated.glyphs[1].y).toBeGreaterThan(rotated.glyphs[0].y);
+    expect(rotated.glyphs[1].y - rotated.glyphs[0].y).toBe(12); // width('I')=8 + tracking=4
+
+    const spinePreset = STUDIO_PRESETS.find((p) => p.id === 'vertical-spine')!;
+    const spineLayout = computeLayout(variableCtx, spinePreset.design, 'Inter', 700);
+    expect(spineLayout.overflow).toBe(false);
+    expect(Math.max(...spineLayout.glyphs.map((g) => g.y + g.descent))).toBeLessThanOrEqual(SHEET_HEIGHT - INSET);
   });
 
-  it('lays out radial text on a circle and prevents overlap on a 360deg ring', () => {
+  it('keeps radial visible at narrow sweep, preserves newline spaces, and prevents 360deg overlap', () => {
     const ctx = makeMockCtx(20);
     const ring = computeLayout(ctx, {
       ...base,
@@ -101,41 +128,80 @@ describe('computeLayout across all 8 direction modes', () => {
 
     expect(ring.direction).toBe('radial');
     expect(ring.radial?.sweep).toBe(360);
-    // Radius expands automatically so circumference fits all 23 glyphs without overlap
     expect(ring.radial!.radius).toBeGreaterThan(40);
+    expect(ring.radial!.radius).toBeLessThanOrEqual(300);
     expect(2 * Math.PI * ring.radial!.radius).toBeGreaterThanOrEqual(ring.lines[0].width - 1e-3);
 
     for (let i = 1; i < ring.glyphs.length; i += 1) {
       const prev = ring.glyphs[i - 1];
       const curr = ring.glyphs[i];
-      const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-      expect(dist).toBeGreaterThan(10);
+      expect(Math.hypot(curr.x - prev.x, curr.y - prev.y)).toBeGreaterThan(10);
     }
 
-    const flipped = computeLayout(ctx, {
+    const narrow = computeLayout(ctx, {
       ...base,
-      text: 'RING',
+      text: 'FIFTEEN\nLETTERS',
       direction: 'radial',
-      radialRadius: 140,
-      radialSweep: 180,
-      radialFlip: true,
+      radialRadius: 150,
+      radialSweep: 30,
     }, 'Inter', 700);
-    expect(flipped.radial?.flip).toBe(true);
+    expect(narrow.lines[0].text).toBe('FIFTEEN LETTERS');
+    expect(narrow.radial!.radius).toBe(150);
+    expect(narrow.overflow).toBe(true);
+    expect(narrow.glyphs.every((g) => g.x >= 0 && g.x <= SHEET_WIDTH && g.y >= 0 && g.y <= SHEET_HEIGHT)).toBe(true);
   });
 
-  it('reflects glyphs in mirror mode including split axis', () => {
-    const split = computeLayout(makeMockCtx(), { ...base, text: 'LOVE', direction: 'mirror', mirrorMode: 'split' as unknown as 'axis' }, 'Inter', 700);
+  it('reflects glyphs via negative scale in mirror modes and splits each line independently', () => {
+    const ctx = makeMockCtx();
+    const horiz = computeLayout(ctx, { ...base, text: 'LOVE', direction: 'mirror', mirrorMode: 'horizontal' }, 'Inter', 700);
+    expect(horiz.glyphs.every((g) => g.scaleX === -1 && g.scaleY === 1 && g.angle === 0)).toBe(true);
+
+    const vert = computeLayout(ctx, { ...base, text: 'LOVE', direction: 'mirror', mirrorMode: 'vertical' }, 'Inter', 700);
+    expect(vert.glyphs.every((g) => g.scaleX === 1 && g.scaleY === -1 && g.angle === 0)).toBe(true);
+
+    const split = computeLayout(ctx, { ...base, text: 'ECHO\nWAVE', direction: 'mirror', mirrorMode: 'axis' }, 'Inter', 700);
     expect(split.mirrorAxisX).toBe(SHEET_WIDTH / 2);
-    expect(split.glyphs[0].angle).toBe(0);
-    expect(split.glyphs[3].angle).toBeCloseTo(Math.PI, 5);
+    // Line 1 ('ECHO'): left 'EC' (+1), right 'HO' (-1); Line 2 ('WAVE'): left 'WA' (+1), right 'VE' (-1)
+    expect(split.glyphs[0].scaleX).toBe(1);
+    expect(split.glyphs[2].scaleX).toBe(-1);
+    expect(split.glyphs[4].scaleX).toBe(1);
+    expect(split.glyphs[6].scaleX).toBe(-1);
+    expect(split.glyphs[4].x).toBeLessThan(SHEET_WIDTH / 2);
+    expect(split.glyphs[6].x).toBeGreaterThan(SHEET_WIDTH / 2);
   });
 
-  it('stacks words sideways in columns in stack mode', () => {
-    const layout = computeLayout(makeMockCtx(), { ...base, text: 'ONE TWO', direction: 'stack', stackGap: 60 }, 'Inter', 700);
-    expect(layout.direction).toBe('stack');
-    expect(layout.lines).toHaveLength(2);
-    expect(layout.glyphs.every((g) => Math.abs(g.angle + Math.PI / 2) < 1e-6)).toBe(true);
-    expect(layout.lines[1].x - layout.lines[0].x).toBe(60);
+  it('stacks words in reading order for both ccw (-90deg upward) and cw (+90deg downward)', () => {
+    const ctx = makeMockCtx(20);
+    const ccw = computeLayout(ctx, { ...base, text: 'ONE TWO', direction: 'stack', stackOrientation: 'ccw', stackGap: 20 }, 'Inter', 700);
+    expect(ccw.direction).toBe('stack');
+    expect(ccw.lines).toHaveLength(2);
+    expect(ccw.glyphs.every((g) => Math.abs(g.angle + Math.PI / 2) < 1e-6)).toBe(true);
+    expect(ccw.glyphs[1].y).toBeLessThan(ccw.glyphs[0].y); // advances upward when rotated -90deg
+    expect(ccw.lines[1].x - ccw.lines[0].x).toBe(base.size + 20);
+
+    const cw = computeLayout(ctx, { ...base, text: 'ONE TWO', direction: 'stack', stackOrientation: 'cw', stackGap: 20 }, 'Inter', 700);
+    expect(cw.glyphs.every((g) => Math.abs(g.angle - Math.PI / 2) < 1e-6)).toBe(true);
+    expect(cw.glyphs[1].y).toBeGreaterThan(cw.glyphs[0].y); // advances downward when rotated +90deg
+  });
+
+  it('maps rotated artboard touch points back to exact sheet coordinates', () => {
+    const fakeCanvas = {
+      getBoundingClientRect: () => ({ left: 100, top: 50, width: 400, height: 250 }),
+    } as unknown as HTMLCanvasElement;
+    const handleSheet = { x: SHEET_WIDTH / 2, y: INSET / 2 };
+    const handleViewport = viewportPointFromSheet(handleSheet.x, handleSheet.y, 15);
+    const clientX = 100 + (handleViewport.x / SHEET_WIDTH) * 400;
+    const clientY = 50 + (handleViewport.y / SHEET_HEIGHT) * 250;
+    const mapped = sheetPointFromClient(fakeCanvas, clientX, clientY, 15);
+    expect(mapped.x).toBeCloseTo(handleSheet.x, 5);
+    expect(mapped.y).toBeCloseTo(handleSheet.y, 5);
+
+    const rotatedGlyph = {
+      char: 'A', index: 0, x: 200, y: 200, angle: Math.PI / 2,
+      scaleX: 1, scaleY: 1, width: 20, ascent: 30, descent: 8, fontSize: 40,
+    };
+    const rotHandle = getSelectedRotateHandle(rotatedGlyph);
+    expect(rotHandle.x).toBeGreaterThan(rotatedGlyph.x); // +90deg puts top handle to the right
   });
 
   it('applies per-letter offsets and angles in free mode', () => {
@@ -154,8 +220,8 @@ describe('computeLayout across all 8 direction modes', () => {
   });
 });
 
-describe('buildSvgDocument', () => {
-  it('emits per-glyph transforms, artboard rotation, and omits background rect when transparent', () => {
+describe('buildSvgDocument and gallery provenance', () => {
+  it('emits per-glyph transforms, artboard rotation, honors explicit ink, and omits transparent bg', () => {
     const ctx = makeMockCtx();
     const d: Design = {
       ...base,
@@ -174,14 +240,21 @@ describe('buildSvgDocument', () => {
     expect(svg).toMatch(/transform="translate\([^)]+\) rotate\(-20\.0000\) scale\(1 1\)"/);
     expect(svg).not.toContain(`<rect width="${SHEET_WIDTH}" height="${SHEET_HEIGHT}"`);
     expect(svg).toContain('<circle ');
+
+    const warmBlack: Design = { ...base, background: 'warm', color: '#151513' };
+    const warmSvg = buildSvgDocument(warmBlack, 'Inter', '', 700, computeLayout(ctx, warmBlack, 'Inter', 700));
+    expect(warmSvg).toContain('fill="#151513"');
   });
 
-  it('includes a solid background rect for non-transparent swatches', () => {
+  it('includes a solid background rect for non-transparent swatches and accurate gallery metadata', () => {
     const ctx = makeMockCtx();
     const d: Design = { ...base, background: 'ink' };
     const layout = computeLayout(ctx, d, 'Inter', 700);
     const svg = buildSvgDocument(d, 'Inter', '', 700, layout);
 
     expect(svg).toContain(`<rect width="${SHEET_WIDTH}" height="${SHEET_HEIGHT}" fill="#151513"/>`);
+    const angledSpecimens = SPECIMENS.filter((s) => s.direction === 'angled');
+    expect(angledSpecimens.map((s) => s.id)).toEqual(['tilted-poster-line']);
+    expect(SPECIMENS.every((s) => Boolean(s.provenance))).toBe(true);
   });
 });

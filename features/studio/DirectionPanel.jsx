@@ -36,7 +36,10 @@ export default function DirectionPanel({ design, onChange, onPatch, selectedGlyp
           <label className="studio-toggle"><input type="checkbox" checked={Boolean(design.radialFlip)} onChange={(e) => set('radialFlip', e.target.checked)} /><span>Flip to inside of arc</span></label>
         </>}
         {design.direction === 'mirror' && <label className="studio-field"><span>Reflection</span><select value={design.mirrorMode ?? 'axis'} onChange={(e) => set('mirrorMode', e.target.value)}><option value="horizontal">Horizontal flip</option><option value="vertical">Vertical flip</option><option value="axis">Split at center axis</option></select></label>}
-        {design.direction === 'stack' && <Range label="Column gap" value={design.stackGap ?? 16} min={0} max={140} onChange={(v) => set('stackGap', v)} suffix="px" />}
+        {design.direction === 'stack' && <>
+          <Range label="Column gap" value={design.stackGap ?? 16} min={0} max={140} onChange={(v) => set('stackGap', v)} suffix="px" />
+          <label className="studio-field"><span>Orientation</span><select value={design.stackOrientation ?? 'cw'} onChange={(e) => set('stackOrientation', e.target.value)}><option value="cw">Clockwise (+90°)</option><option value="ccw">Counterclockwise (−90°)</option></select></label>
+        </>}
         {design.direction === 'free' && <>
           <p className="studio-hint">Drag a letter to move it. Drag its round handle to rotate. {selectedGlyphIndex != null ? `Letter ${selectedGlyphIndex + 1} selected.` : 'Select a letter on the sheet.'}</p>
           <Range label="Selected letter rotation" value={design.letterOffsets?.[selectedGlyphIndex]?.angle ?? 0} min={-180} max={180} disabled={selectedGlyphIndex == null} onChange={(v) => patch({ letterOffsets: { ...design.letterOffsets, [selectedGlyphIndex]: { ...(design.letterOffsets?.[selectedGlyphIndex] ?? { dx: 0, dy: 0 }), angle: v } } })} suffix="°" />

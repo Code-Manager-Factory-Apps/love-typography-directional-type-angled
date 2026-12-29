@@ -9,7 +9,12 @@ import {
 const PAPER = '#f6f5ef';
 const INK = '#151513';
 const ACCENT = '#ff5325';
-const RULE = '#c9c8c0';
+const GUIDE_FRAME = 'rgba(29,78,120,.45)';
+const GUIDE_LINE = 'rgba(255,83,37,.55)';
+const GUIDE_XHEIGHT = 'rgba(29,78,120,.38)';
+const GUIDE_RADIAL = 'rgba(21,21,19,.35)';
+const GUIDE_AXIS = 'rgba(255,83,37,.7)';
+const COLOR_BLOCK_DEG = -9;
 const paintTokens = new WeakMap<HTMLCanvasElement, number>();
 
 export type InteractiveState = { selectedGlyphIndex?: number | null; dragging?: boolean };
@@ -33,9 +38,8 @@ function backgroundColor(d: Design): string | null {
 }
 
 function colorForInk(d: Design, background: string | null): string {
-  if ((!d.color || d.color.toLowerCase() === INK) && (background === INK || background === ACCENT)) return PAPER;
   if (d.color) return d.color;
-  return INK;
+  return background === INK ? PAPER : INK;
 }
 
 function withCanvas(ctx: CanvasRenderingContext2D, d: Design, fn: () => void): void {
@@ -61,10 +65,62 @@ function drawBackground(ctx: CanvasRenderingContext2D, d: Design, checker: boole
   }
 }
 
+type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
+
+function getGlyphBounds(layout: DirectionalLayout): Bounds | null {
+  const visible = layout.glyphs.filter((g) => g.char.trim() !== '');
+  const list = visible.length ? visible : layout.glyphs;
+  if (!list.length) return null;
+  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+  for (const g of list) {
+    const cos = Math.cos(g.angle); const sin = Math.sin(g.angle);
+    const sx = g.scaleX || 1; const sy = g.scaleY || 1;
+    const corners: [number, number][] = [
+      [0, -g.ascent * sy], [g.width * sx, -g.ascent * sy],
+      [0, g.descent * sy], [g.width * sx, g.descent * sy],
+    ];
+    for (const [lx, ly] of corners) {
+      const px = g.x + lx * cos - ly * sin;
+      const py = g.y + lx * sin + ly * cos;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+  }
+  return Number.isFinite(minX) ? { minX, maxX, minY, maxY } : null;
+}
+
+type GuideSegment = { x1: number; y1: number; x2: number; y2: number; kind: 'baseline' | 'xheight' };
+
+function getBaselineGuides(d: Design, layout: DirectionalLayout): GuideSegment[] {
+  if (!d.guides || layout.direction === 'radial') return [];
+  const segments: GuideSegment[] = [];
+  for (const line of layout.lines) {
+    const firstGlyph = layout.glyphs.find((glyph) => line.indices.includes(glyph.index));
+    if (!firstGlyph) continue;
+    const angle = firstGlyph.angle;
+    const length = Math.max(line.width, d.size);
+    const cos = Math.cos(angle); const sin = Math.sin(angle);
+    const startX = layout.direction === 'mirror' ? line.x : firstGlyph.x;
+    const startY = layout.direction === 'mirror' ? line.y : firstGlyph.y;
+    const x2 = startX + cos * length;
+    const y2 = startY + sin * length;
+    segments.push({ x1: startX, y1: startY, x2, y2, kind: 'baseline' });
+    const sy = firstGlyph.scaleY || 1;
+    const xhDx = sin * layout.xHeight * sy;
+    const xhDy = -cos * layout.xHeight * sy;
+    segments.push({ x1: startX + xhDx, y1: startY + xhDy, x2: x2 + xhDx, y2: y2 + xhDy, kind: 'xheight' });
+  }
+  return segments;
+}
+
 function drawGuides(ctx: CanvasRenderingContext2D, d: Design, layout: DirectionalLayout): void {
   const mode = d.frameGuides ?? 'none';
-  if (mode === 'none' && !d.guides) return;
-  ctx.save(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(29,78,120,.45)';
+  const showRadial = Boolean(d.guides && layout.direction === 'radial' && layout.radial);
+  const showAxis = layout.mirrorAxisX !== undefined;
+  if (mode === 'none' && !d.guides && !showAxis) return;
+  ctx.save(); ctx.lineWidth = 1; ctx.strokeStyle = GUIDE_FRAME;
   if (mode === 'margins' || mode === 'all') ctx.strokeRect(INSET + .5, INSET + .5, SHEET_WIDTH - INSET * 2 - 1, SHEET_HEIGHT - INSET * 2 - 1);
   if (mode === 'crop' || mode === 'all') {
     const m = 18; const x0 = INSET; const x1 = SHEET_WIDTH - INSET; const y0 = INSET; const y1 = SHEET_HEIGHT - INSET;
@@ -75,41 +131,43 @@ function drawGuides(ctx: CanvasRenderingContext2D, d: Design, layout: Directiona
     }
     ctx.stroke();
   }
-  if (d.guides) {
-    ctx.setLineDash([4, 5]); ctx.strokeStyle = 'rgba(255,83,37,.55)';
-    for (const line of layout.lines) {
-      const p1 = rotatePoint(line.x, line.y, 0, layout.centerX, layout.centerY);
-      ctx.beginPath(); ctx.moveTo(Math.max(0, p1.x), Math.max(0, p1.y));
-      if (layout.direction === 'radial') ctx.arc(layout.centerX, layout.centerY, layout.radial?.radius ?? 120, 0, Math.PI * 2);
-      else ctx.lineTo(SHEET_WIDTH - INSET, p1.y);
-      ctx.stroke();
+  const segments = getBaselineGuides(d, layout);
+  if (segments.length) {
+    ctx.setLineDash([4, 5]);
+    for (const seg of segments) {
+      ctx.strokeStyle = seg.kind === 'baseline' ? GUIDE_LINE : GUIDE_XHEIGHT;
+      ctx.beginPath(); ctx.moveTo(seg.x1, seg.y1); ctx.lineTo(seg.x2, seg.y2); ctx.stroke();
     }
     ctx.setLineDash([]);
   }
-  if (layout.direction === 'radial' && layout.radial) {
-    ctx.strokeStyle = 'rgba(21,21,19,.25)'; ctx.beginPath(); ctx.arc(layout.centerX, layout.centerY, layout.radial.radius, 0, Math.PI * 2); ctx.stroke();
+  if (showRadial && layout.radial) {
+    ctx.strokeStyle = GUIDE_RADIAL; ctx.setLineDash([4, 5]);
+    ctx.beginPath(); ctx.arc(layout.centerX, layout.centerY, layout.radial.radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
   }
-  if (layout.mirrorAxisX !== undefined) {
-    ctx.strokeStyle = 'rgba(255,83,37,.7)'; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(layout.mirrorAxisX, INSET); ctx.lineTo(layout.mirrorAxisX, SHEET_HEIGHT - INSET); ctx.stroke(); ctx.setLineDash([]);
+  if (showAxis && layout.mirrorAxisX !== undefined) {
+    ctx.strokeStyle = GUIDE_AXIS; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(layout.mirrorAxisX, INSET); ctx.lineTo(layout.mirrorAxisX, SHEET_HEIGHT - INSET); ctx.stroke();
+    ctx.setLineDash([]);
   }
   ctx.restore();
-}
-
-function rotatePoint(x: number, y: number, angle: number, cx: number, cy: number): { x: number; y: number } {
-  const dx = x - cx; const dy = y - cy; const c = Math.cos(angle); const s = Math.sin(angle);
-  return { x: cx + dx * c - dy * s, y: cy + dx * s + dy * c };
 }
 
 function drawAccent(ctx: CanvasRenderingContext2D, d: Design, layout: DirectionalLayout): void {
   const accent = d.accentElement ?? 'none'; if (accent === 'none') return;
   const ink = colorForInk(d, backgroundColor(d)); const x = INSET; const y = SHEET_HEIGHT - INSET;
   ctx.save(); ctx.strokeStyle = ACCENT; ctx.fillStyle = ACCENT; ctx.lineWidth = 2;
-  const bounds = layout.glyphs.reduce((b, g) => ({ minX: Math.min(b.minX, g.x), maxX: Math.max(b.maxX, g.x + g.width), minY: Math.min(b.minY, g.y - g.ascent), maxY: Math.max(b.maxY, g.y + g.descent) }), { minX: INSET, maxX: SHEET_WIDTH - INSET, minY: INSET, maxY: SHEET_HEIGHT - INSET });
-  if (accent === 'underline') { ctx.beginPath(); ctx.moveTo(bounds.minX, Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10)); ctx.lineTo(bounds.maxX, Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10)); ctx.stroke(); }
+  if (accent === 'underline') {
+    const bounds = getGlyphBounds(layout);
+    if (bounds) {
+      const uy = Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10);
+      ctx.beginPath(); ctx.moveTo(bounds.minX, uy); ctx.lineTo(bounds.maxX, uy); ctx.stroke();
+    }
+  }
   if (accent === 'rule-bar') ctx.fillRect(x, y - 5, 76, 5);
   if (accent === 'circle') { ctx.beginPath(); ctx.arc(layout.centerX, layout.centerY, Math.max(38, Math.min(115, d.size * 1.1)), 0, Math.PI * 2); ctx.stroke(); }
   if (accent === 'hairline-frame') { ctx.strokeStyle = ink; ctx.lineWidth = .7; ctx.strokeRect(22.5, 22.5, SHEET_WIDTH - 45, SHEET_HEIGHT - 45); }
-  if (accent === 'color-block') { ctx.save(); ctx.translate(SHEET_WIDTH - 96, 76); ctx.rotate(-.16); ctx.fillRect(-28, -18, 56, 36); ctx.restore(); }
+  if (accent === 'color-block') { ctx.save(); ctx.translate(SHEET_WIDTH - 96, 76); ctx.rotate(COLOR_BLOCK_DEG * Math.PI / 180); ctx.fillRect(-28, -18, 56, 36); ctx.restore(); }
   ctx.restore();
 }
 
@@ -140,8 +198,8 @@ function renderToCanvas(canvas: HTMLCanvasElement, d: Design, family: string, re
   const ctx = canvas.getContext('2d'); if (!ctx) throw new Error('Could not acquire 2D canvas context.');
   ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.clearRect(0, 0, SHEET_WIDTH, SHEET_HEIGHT);
   const layout = computeLayout(ctx, d, family, resolvedWeight); const bg = backgroundColor(d); const ink = colorForInk(d, bg);
+  drawBackground(ctx, d, checker);
   withCanvas(ctx, d, () => {
-    drawBackground(ctx, d, checker);
     drawAccent(ctx, d, layout);
     if (includeGuides) drawGuides(ctx, d, layout);
     ctx.font = `${d.fontStyle ?? 'normal'} ${resolvedWeight} ${d.size}px "${family}"`;
@@ -172,37 +230,37 @@ export function buildSvgDocument(d: Design, family: string, dataUrl: string, res
   if (bg) parts.push(`<rect width="${SHEET_WIDTH}" height="${SHEET_HEIGHT}" fill="${bg}"/>`);
   parts.push(`<g transform="rotate(${Number(d.artboardAngle) || 0} ${SHEET_WIDTH / 2} ${SHEET_HEIGHT / 2})">`);
   const accent = d.accentElement ?? 'none';
-  if (accent === 'hairline-frame') parts.push(`<rect x="22.5" y="22.5" width="755" height="455" fill="none" stroke="${ink}" stroke-width=".7"/>`);
-  if (accent === 'rule-bar') parts.push(`<rect x="40" y="455" width="76" height="5" fill="${ACCENT}"/>`);
-  if (accent === 'color-block') parts.push(`<rect x="676" y="58" width="56" height="36" fill="${ACCENT}" transform="rotate(-9 704 76)"/>`);
-  if (accent === 'circle') parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${Math.max(38, Math.min(115, d.size * 1.1))}" fill="none" stroke="${ACCENT}" stroke-width="2"/>`);
-  const guideMode = d.frameGuides ?? 'none';
-  if (guideMode === 'margins' || guideMode === 'all') parts.push(`<rect x="${INSET + .5}" y="${INSET + .5}" width="${SHEET_WIDTH - INSET * 2 - 1}" height="${SHEET_HEIGHT - INSET * 2 - 1}" fill="none" stroke="${RULE}"/>`);
-  if (d.guides && layout.direction === 'radial' && layout.radial) parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${layout.radial.radius}" fill="none" stroke="#888" stroke-dasharray="4 5"/>`);
-  if (d.guides && layout.mirrorAxisX !== undefined) parts.push(`<path d="M${layout.mirrorAxisX} ${INSET}V${SHEET_HEIGHT - INSET}" stroke="${ACCENT}" stroke-dasharray="6 4"/>`);
-  if (d.guides && layout.direction !== 'radial') {
-    for (const line of layout.lines) {
-      const firstGlyph = layout.glyphs.find((glyph) => line.indices.includes(glyph.index));
-      if (!firstGlyph) continue;
-      const angle = firstGlyph.angle;
-      const length = Math.max(line.width, d.size);
-      const x2 = firstGlyph.x + Math.cos(angle) * length;
-      const y2 = firstGlyph.y + Math.sin(angle) * length;
-      parts.push(`<path d="M${firstGlyph.x} ${firstGlyph.y}L${x2} ${y2}" stroke="${ACCENT}" stroke-dasharray="4 5" opacity=".55"/>`);
+  if (accent === 'underline') {
+    const bounds = getGlyphBounds(layout);
+    if (bounds) {
+      const uy = Math.min(SHEET_HEIGHT - INSET, bounds.maxY + 10);
+      parts.push(`<path d="M${bounds.minX.toFixed(3)} ${uy.toFixed(3)}H${bounds.maxX.toFixed(3)}" stroke="${ACCENT}" stroke-width="2"/>`);
     }
   }
-  const glyphs = layout.glyphs.map((g) => `<text x="0" y="0" transform="translate(${g.x.toFixed(3)} ${g.y.toFixed(3)}) rotate(${(g.angle * 180 / Math.PI).toFixed(4)}) scale(${g.scaleX} ${g.scaleY})" font-family="'${xmlEscape(family)}'" font-size="${g.fontSize}" font-weight="${resolvedWeight}" font-style="${italic}" letter-spacing="${Number(d.tracking) || 0}px" fill="${ink}">${xmlEscape(g.char)}</text>`).join('');
-  parts.push(glyphs);
-  if (accent === 'underline' && layout.glyphs.length) {
-    const minX = Math.min(...layout.glyphs.map((g) => g.x)); const maxX = Math.max(...layout.glyphs.map((g) => g.x + g.width)); const maxY = Math.max(...layout.glyphs.map((g) => g.y + g.descent));
-    parts.push(`<path d="M${minX} ${Math.min(SHEET_HEIGHT - INSET, maxY + 10)}H${maxX}" stroke="${ACCENT}" stroke-width="2"/>`);
-  }
+  if (accent === 'hairline-frame') parts.push(`<rect x="22.5" y="22.5" width="755" height="455" fill="none" stroke="${ink}" stroke-width=".7"/>`);
+  if (accent === 'rule-bar') parts.push(`<rect x="40" y="455" width="76" height="5" fill="${ACCENT}"/>`);
+  if (accent === 'color-block') parts.push(`<rect x="676" y="58" width="56" height="36" fill="${ACCENT}" transform="rotate(${COLOR_BLOCK_DEG} 704 76)"/>`);
+  if (accent === 'circle') parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${Math.max(38, Math.min(115, d.size * 1.1))}" fill="none" stroke="${ACCENT}" stroke-width="2"/>`);
+  const guideMode = d.frameGuides ?? 'none';
+  if (guideMode === 'margins' || guideMode === 'all') parts.push(`<rect x="${INSET + .5}" y="${INSET + .5}" width="${SHEET_WIDTH - INSET * 2 - 1}" height="${SHEET_HEIGHT - INSET * 2 - 1}" fill="none" stroke="${GUIDE_FRAME}"/>`);
   if (guideMode === 'crop' || guideMode === 'all') {
     for (const x of [INSET, SHEET_WIDTH - INSET]) for (const y of [INSET, SHEET_HEIGHT - INSET]) {
       const sx = x === INSET ? -18 : 18; const sy = y === INSET ? -18 : 18;
-      parts.push(`<path d="M${x + sx} ${y}H${x - sx}M${x} ${y + sy}V${y - sy}" stroke="${RULE}"/>`);
+      parts.push(`<path d="M${x + sx} ${y}H${x - sx}M${x} ${y + sy}V${y - sy}" stroke="${GUIDE_FRAME}"/>`);
     }
   }
+  for (const seg of getBaselineGuides(d, layout)) {
+    const stroke = seg.kind === 'baseline' ? GUIDE_LINE : GUIDE_XHEIGHT;
+    parts.push(`<path d="M${seg.x1.toFixed(3)} ${seg.y1.toFixed(3)}L${seg.x2.toFixed(3)} ${seg.y2.toFixed(3)}" stroke="${stroke}" stroke-dasharray="4 5"/>`);
+  }
+  if (d.guides && layout.direction === 'radial' && layout.radial) {
+    parts.push(`<circle cx="${layout.centerX}" cy="${layout.centerY}" r="${layout.radial.radius}" fill="none" stroke="${GUIDE_RADIAL}" stroke-dasharray="4 5"/>`);
+  }
+  if (layout.mirrorAxisX !== undefined) {
+    parts.push(`<path d="M${layout.mirrorAxisX} ${INSET}V${SHEET_HEIGHT - INSET}" stroke="${GUIDE_AXIS}" stroke-dasharray="6 4"/>`);
+  }
+  const glyphs = layout.glyphs.map((g) => `<text x="0" y="0" transform="translate(${g.x.toFixed(3)} ${g.y.toFixed(3)}) rotate(${(g.angle * 180 / Math.PI).toFixed(4)}) scale(${g.scaleX} ${g.scaleY})" font-family="'${xmlEscape(family)}'" font-size="${g.fontSize}" font-weight="${resolvedWeight}" font-style="${italic}" fill="${ink}">${xmlEscape(g.char)}</text>`).join('');
+  parts.push(glyphs);
   parts.push('</g></svg>');
   return parts.join('');
 }

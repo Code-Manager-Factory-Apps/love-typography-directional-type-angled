@@ -90,51 +90,207 @@ export function computeLayout(ctx: CanvasRenderingContext2D, d: Design, family: 
   const angle = direction === 'angled' ? radians(clamp(Number(d.angle) || 0, -90, 90)) : 0;
 
   if (direction === 'radial') {
-    const chars = measured.flat();
+    const joined = rawLines.join(' ');
+    const chars = Array.from(joined);
     const widths = chars.map((c) => ctx.measureText(c).width + tracking);
-    const circumference = widths.reduce((a, b) => a + b, 0) - (chars.length ? tracking : 0);
+    const circumference = Math.max(0, widths.reduce((a, b) => a + b, 0) - (chars.length ? tracking : 0));
     const sweepDegrees = clamp(Number(d.radialSweep ?? 180), 1, 360);
-    let radius = clamp(Number(d.radialRadius ?? 170), 24, 320);
+    const requestedRadius = clamp(Number(d.radialRadius ?? 170), 24, 300);
     const fullRing = sweepDegrees >= 359.999;
-    if (fullRing && circumference > 0) radius = Math.max(radius, circumference / (2 * Math.PI));
-    const availableArc = radius * radians(sweepDegrees);
-    if (!fullRing && circumference > availableArc) radius = circumference / radians(sweepDegrees);
+    let radius = requestedRadius;
+    if (fullRing && circumference > 0) {
+      const maxAutoRadius = Math.max(requestedRadius, Math.min(220, Math.floor(SHEET_HEIGHT / 2 - ascent - 8)));
+      radius = Math.min(maxAutoRadius, Math.max(requestedRadius, circumference / (2 * Math.PI)));
+    }
     const start = radians(Number(d.radialStartAngle ?? -90));
-    const sweep = radians(sweepDegrees) * (d.radialFlip ? -1 : 1);
+    const side = d.radialFlip ? -1 : 1;
+    const sweepRad = radians(sweepDegrees);
+    const availableArc = radius * sweepRad;
+    const exceedsArc = circumference > availableArc + 1e-3;
+    const fullCircleArc = 2 * Math.PI * radius;
+    const exceedsCircle = circumference > fullCircleArc + 1e-3;
     let distance = 0;
     chars.forEach((char, i) => {
       const w = Math.max(0, widths[i] - tracking);
       const mid = distance + w / 2;
-      const a = start + (circumference ? mid / circumference : 0) * sweep;
-      const side = d.radialFlip ? -1 : 1;
+      let a: number;
+      if (!exceedsArc) {
+        a = start + (circumference ? mid / circumference : 0) * sweepRad * side;
+      } else if (!exceedsCircle) {
+        a = start + (mid / radius) * side;
+      } else {
+        a = start + (circumference ? mid / circumference : 0) * (2 * Math.PI) * side;
+      }
       const x = centerX + Math.cos(a) * radius;
       const y = centerY + Math.sin(a) * radius;
       add(char, x, y, a + side * Math.PI / 2, 1, 1, w);
       distance += widths[i];
     });
-    lines.push({ text: chars.join(''), x: centerX, y: centerY, width: circumference, indices: glyphs.map((g) => g.index) });
-    return { direction, glyphs, lines, ascent, descent, xHeight, centerX, centerY, radial: { radius, startAngle: Number(d.radialStartAngle ?? -90), sweep: sweepDegrees, flip: Boolean(d.radialFlip) }, overflow: radius > 320 };
+    const radialOverflow = exceedsArc || exceedsCircle || glyphs.some((g) => {
+      if (!g.char.trim()) return false;
+      const pad = Math.max(g.ascent, g.descent, g.width / 2);
+      return g.x - pad < 0 || g.x + pad > SHEET_WIDTH || g.y - pad < 0 || g.y + pad > SHEET_HEIGHT;
+    });
+    lines.push({ text: joined, x: centerX, y: centerY, width: circumference, indices: glyphs.map((g) => g.index) });
+    return {
+      direction, glyphs, lines, ascent, descent, xHeight, centerX, centerY,
+      radial: { radius, startAngle: Number(d.radialStartAngle ?? -90), sweep: sweepDegrees, flip: Boolean(d.radialFlip) },
+      overflow: radialOverflow,
+    };
   }
 
   if (direction === 'vertical' && d.verticalMode !== 'rotated') {
-    let y = INSET + ascent;
-    measured.forEach((chars) => {
+    const maxCharWidth = Math.max(fontSize * 0.6, ...measured.flat().map((ch) => ctx.measureText(ch).width));
+    const colStep = Math.max(fontSize * 1.35, maxCharWidth + fontSize * 0.45);
+    const stepY = lineHeight + tracking;
+    measured.forEach((chars, li) => {
+      const colX = centerX + (li - (measured.length - 1) / 2) * colStep;
+      const colHeight = chars.length ? (chars.length - 1) * stepY + ascent + descent : 0;
+      const startY = Math.max(INSET + ascent, centerY - colHeight / 2 + ascent);
+      let y = startY;
       const ids: number[] = [];
-      chars.forEach((char) => { ids.push(index); add(char, centerX, y, 0, 1, 1, ctx.measureText(char).width); y += lineHeight; });
-      lines.push({ text: chars.join(''), x: centerX, y: y - chars.length * lineHeight, width: fontSize, indices: ids });
-      y += fontSize * .35;
+      chars.forEach((char) => {
+        const w = ctx.measureText(char).width;
+        ids.push(index);
+        add(char, colX - w / 2, y, 0, 1, 1, w);
+        if (y + descent > SHEET_HEIGHT - INSET || colX - w / 2 < INSET || colX + w / 2 > SHEET_WIDTH - INSET) overflow = true;
+        y += stepY;
+      });
+      lines.push({ text: chars.join(''), x: colX, y: startY, width: maxCharWidth, indices: ids });
     });
-    overflow = y > SHEET_HEIGHT - INSET;
+  } else if (direction === 'vertical' && d.verticalMode === 'rotated') {
+    const usableHeight = SHEET_HEIGHT - INSET * 2;
+    measured.forEach((chars, li) => {
+      const colX = centerX + ((measured.length - 1) / 2 - li) * lineHeight;
+      const lineSpan = lineWidths[li];
+      const startY = d.align === 'center'
+        ? INSET + Math.max(0, (usableHeight - lineSpan) / 2)
+        : d.align === 'right'
+          ? SHEET_HEIGHT - INSET - lineSpan
+          : INSET;
+      let penY = startY;
+      const ids: number[] = [];
+      chars.forEach((char) => {
+        const w = ctx.measureText(char).width;
+        ids.push(index);
+        add(char, colX, penY, Math.PI / 2, 1, 1, w);
+        penY += w + tracking;
+      });
+      lines.push({ text: chars.join(''), x: colX, y: startY, width: lineSpan, indices: ids });
+      if (lineSpan > usableHeight || startY < INSET || startY + lineSpan > SHEET_HEIGHT - INSET || colX - descent < INSET || colX + ascent > SHEET_WIDTH - INSET) {
+        overflow = true;
+      }
+    });
   } else if (direction === 'stack') {
-    const words = text.split(/\s+/).filter(Boolean); const gap = Number(d.stackGap ?? fontSize * .6);
-    let x = centerX - Math.max(0, words.length - 1) * gap / 2;
+    const words = text.split(/\s+/).filter(Boolean);
+    const gap = Number(d.stackGap ?? 16);
+    const colStep = fontSize + gap;
+    const isCw = (d.stackOrientation ?? 'cw') === 'cw';
+    const usableHeight = SHEET_HEIGHT - INSET * 2;
+    let x = centerX - Math.max(0, words.length - 1) * colStep / 2;
     words.forEach((word) => {
-      const chars = Array.from(word); const ids: number[] = []; let y = INSET + ascent;
-      chars.forEach((char) => { ids.push(index); add(char, x, y, -Math.PI / 2); y += ctx.measureText(char).width + tracking; });
-      lines.push({ text: word, x, y: INSET + ascent, width: y - INSET - ascent, indices: ids }); x += gap;
+      const chars = Array.from(word);
+      const wordLen = trackedWidth(ctx, chars, tracking);
+      const ids: number[] = [];
+      if (isCw) {
+        const startY = d.align === 'center'
+          ? centerY - wordLen / 2
+          : d.align === 'right'
+            ? SHEET_HEIGHT - INSET - wordLen
+            : INSET;
+        let y = startY;
+        chars.forEach((char) => {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, x, y, Math.PI / 2, 1, 1, w);
+          y += w + tracking;
+        });
+        lines.push({ text: word, x, y: startY, width: wordLen, indices: ids });
+        if (startY < INSET || startY + wordLen > SHEET_HEIGHT - INSET) overflow = true;
+      } else {
+        const startY = d.align === 'center'
+          ? centerY + wordLen / 2
+          : d.align === 'right'
+            ? INSET + wordLen
+            : SHEET_HEIGHT - INSET;
+        let y = startY;
+        chars.forEach((char) => {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, x, y, -Math.PI / 2, 1, 1, w);
+          y -= w + tracking;
+        });
+        lines.push({ text: word, x, y: startY, width: wordLen, indices: ids });
+        if (startY - wordLen < INSET || startY > SHEET_HEIGHT - INSET) overflow = true;
+      }
+      if (x - ascent < INSET || x + ascent > SHEET_WIDTH - INSET || wordLen > usableHeight) overflow = true;
+      x += colStep;
+    });
+  } else if (direction === 'mirror') {
+    const mirror = d.mirrorMode ?? 'axis';
+    const isAxis = mirror === 'axis' || (mirror as string) === 'split';
+    const seam = Math.max(6, Math.round(fontSize * 0.12));
+    measured.forEach((chars, li) => {
+      const width = lineWidths[li];
+      const alignOffset = d.align === 'center' ? (contentWidth - width) / 2 : d.align === 'right' ? contentWidth - width : 0;
+      const lineX = INSET + alignOffset;
+      const lineY = baseY + li * lineHeight;
+      const ids: number[] = [];
+      if (isAxis) {
+        const splitIdx = Math.ceil(chars.length / 2);
+        const leftChars = chars.slice(0, splitIdx);
+        const rightChars = chars.slice(splitIdx);
+        const leftWidth = trackedWidth(ctx, leftChars, tracking);
+        const rightWidth = trackedWidth(ctx, rightChars, tracking);
+        const leftStart = centerX - seam - leftWidth;
+        let leftPen = leftStart;
+        for (const char of leftChars) {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, leftPen, lineY, 0, 1, 1, w);
+          leftPen += w + tracking;
+        }
+        let rightPen = centerX + seam;
+        for (const char of rightChars) {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, rightPen + w, lineY, 0, -1, 1, w);
+          rightPen += w + tracking;
+        }
+        lines.push({ text: chars.join(''), x: leftStart, y: lineY, width: leftWidth + seam * 2 + rightWidth, indices: ids });
+        if (leftStart < INSET || centerX + seam + rightWidth > SHEET_WIDTH - INSET || lineY + descent > SHEET_HEIGHT - INSET) overflow = true;
+      } else if (mirror === 'vertical') {
+        let penX = lineX;
+        const gy = SHEET_HEIGHT - lineY;
+        for (const char of chars) {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, penX, gy, 0, 1, -1, w);
+          penX += w + tracking;
+        }
+        lines.push({ text: chars.join(''), x: lineX, y: gy, width, indices: ids });
+        if (width > contentWidth || gy + ascent > SHEET_HEIGHT - INSET || gy - descent < INSET) overflow = true;
+      } else {
+        let penX = lineX;
+        for (const char of chars) {
+          const w = ctx.measureText(char).width;
+          ids.push(index);
+          add(char, SHEET_WIDTH - penX, lineY, 0, -1, 1, w);
+          penX += w + tracking;
+        }
+        lines.push({ text: chars.join(''), x: SHEET_WIDTH - lineX - width, y: lineY, width, indices: ids });
+        if (width > contentWidth || lineY + descent > SHEET_HEIGHT - INSET) overflow = true;
+      }
     });
   } else {
     let globalChar = 0;
+    const isUpCascade = direction === 'cascade' && d.cascadeDir === 'up';
+    const maxCascadeSteps = isUpCascade
+      ? Math.max(0, ...measured.map((cs, li) => d.cascadeUnit === 'line' ? li : Math.max(0, cs.join('').trim().split(/\s+/).filter(Boolean).length - 1)))
+      : 0;
+    const cascadeLiftOffset = isUpCascade
+      ? Math.min(SHEET_HEIGHT - INSET * 2 - measured.length * lineHeight, maxCascadeSteps * Math.abs(Number(d.cascadeStepY ?? fontSize * 0.65)))
+      : 0;
     measured.forEach((chars, li) => {
       const width = lineWidths[li];
       const alignOffset = d.align === 'center' ? (contentWidth - width) / 2 : d.align === 'right' ? contentWidth - width : 0;
@@ -142,7 +298,20 @@ export function computeLayout(ctx: CanvasRenderingContext2D, d: Design, family: 
       const lineCascade = direction === 'cascade' && d.cascadeUnit === 'line';
       const cascadeDirection = d.cascadeDir === 'up' ? -1 : 1;
       let penX = lineX + (lineCascade ? Number(d.cascadeStepX ?? fontSize * .65) * li : 0);
-      let penY = baseY + li * lineHeight + (lineCascade ? Number(d.cascadeStepY ?? fontSize * .65) * li * cascadeDirection : 0);
+      let penY = baseY + Math.max(0, cascadeLiftOffset) + li * lineHeight + (lineCascade ? Number(d.cascadeStepY ?? fontSize * .65) * li * cascadeDirection : 0);
+      if (direction === 'angled') {
+        const blockMid = (measured.length - 1) / 2;
+        const projX = width * Math.cos(angle);
+        const startX = d.align === 'center'
+          ? centerX - projX / 2
+          : d.align === 'right'
+            ? SHEET_WIDTH - INSET - projX
+            : INSET;
+        penX = startX;
+        penY = centerY + (li - blockMid) * lineHeight + (ascent - descent) / 2 - (width / 2) * Math.sin(angle);
+      }
+      const startPenX = penX;
+      const startPenY = penY;
       const ids: number[] = [];
       const words = chars.join('').split(/(\s+)/).filter((part) => part.length);
       let wordNo = 0;
@@ -151,61 +320,78 @@ export function computeLayout(ctx: CanvasRenderingContext2D, d: Design, family: 
         const stepX = direction === 'cascade' && !lineCascade ? Number(d.cascadeStepX ?? fontSize * .65) : 0;
         const stepY = direction === 'cascade' && !lineCascade ? Number(d.cascadeStepY ?? fontSize * .65) * cascadeDirection : 0;
         const flowAngle = angle + (direction === 'cascade' ? radians(Number(d.cascadeAngle) || 0) : 0);
-        const isRotatedVertical = direction === 'vertical' && d.verticalMode === 'rotated';
         for (const char of Array.from(word)) {
           let gx = penX; let gy = penY; let ga = angle;
           if (direction === 'cascade') { gx += stepX * wordNo; gy += stepY * wordNo; ga += radians(Number(d.cascadeAngle) || 0); }
-          if (isRotatedVertical) { gx = centerX; gy = INSET + ascent + globalChar * lineHeight; ga = Math.PI / 2; }
-          if (direction === 'mirror') {
-            const mirror = d.mirrorMode ?? 'horizontal';
-            const split = mirror === 'split';
-            const after = globalChar >= Math.ceil(Array.from(text).length / 2);
-            if (split) { gx = centerX + (after ? 1 : -1) * (Math.abs(penX - lineX) + ctx.measureText(char).width / 2); ga = after ? Math.PI : 0; }
-            else if (mirror === 'vertical') { gy = SHEET_HEIGHT - penY; ga = Math.PI; }
-            else { gx = SHEET_WIDTH - penX - ctx.measureText(char).width; ga = Math.PI; }
-          }
           if (direction === 'free') {
             const offset = d.letterOffsets?.[globalChar]; gx += offset?.dx ?? 0; gy += offset?.dy ?? 0; ga += radians(offset?.angle ?? 0);
           }
-          ids.push(index); add(char, gx, gy, ga); globalChar += 1;
-          const adv = ctx.measureText(char).width + tracking;
-          if (isRotatedVertical) { /* vertical pen position comes from global character index */ }
-          else { penX += adv * Math.cos(flowAngle); penY += adv * Math.sin(flowAngle); }
+          const w = ctx.measureText(char).width;
+          ids.push(index); add(char, gx, gy, ga, 1, 1, w); globalChar += 1;
+          const adv = w + tracking;
+          penX += adv * Math.cos(flowAngle); penY += adv * Math.sin(flowAngle);
         }
         if (!isSpace) wordNo += 1;
       }
-      lines.push({ text: chars.join(''), x: lineX, y: penY, width, indices: ids });
-      if (width > contentWidth) overflow = true;
+      lines.push({ text: chars.join(''), x: startPenX, y: startPenY, width, indices: ids });
+      if (width > contentWidth || startPenY + descent > SHEET_HEIGHT - INSET) overflow = true;
     });
   }
-  if (direction === 'angled') {
-    const ext = maxWidth * Math.abs(Math.sin(angle)) + lineHeight * measured.length;
-    overflow ||= ext > SHEET_HEIGHT - 2 * INSET;
+  if (direction === 'angled' || direction === 'cascade' || direction === 'free') {
+    overflow ||= glyphs.some((g) => {
+      if (!g.char.trim()) return false;
+      const cos = Math.cos(g.angle); const sin = Math.sin(g.angle);
+      const corners = [
+        [0, -g.ascent], [g.width * g.scaleX, -g.ascent],
+        [0, g.descent], [g.width * g.scaleX, g.descent],
+      ];
+      return corners.some(([lx, ly]) => {
+        const sx = g.x + lx * cos - ly * sin;
+        const sy = g.y + lx * sin + ly * cos;
+        return sx < 0 || sx > SHEET_WIDTH || sy < 0 || sy > SHEET_HEIGHT;
+      });
+    });
   }
-  if (direction === 'cascade') overflow ||= glyphs.some((g) => g.x > SHEET_WIDTH - INSET || g.y > SHEET_HEIGHT - INSET || g.x < INSET || g.y < INSET);
   const first = glyphs[0];
   const rotateHandle = first ? { x: centerX, y: INSET / 2 } : undefined;
-  const mirrorAxisX = direction === 'mirror' && d.mirrorMode === 'split' ? centerX : undefined;
+  const mirrorAxisX = direction === 'mirror' && ((d.mirrorMode ?? 'axis') === 'axis' || (d.mirrorMode as string) === 'split') ? centerX : undefined;
   return { direction, glyphs, lines, ascent, descent, xHeight, centerX, centerY, mirrorAxisX, rotateHandle, overflow };
+}
+
+export function viewportPointFromSheet(x: number, y: number, artboardAngle = 0): { x: number; y: number } {
+  const a = radians(artboardAngle);
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const dx = x - SHEET_WIDTH / 2;
+  const dy = y - SHEET_HEIGHT / 2;
+  return {
+    x: SHEET_WIDTH / 2 + dx * cos - dy * sin,
+    y: SHEET_HEIGHT / 2 + dx * sin + dy * cos,
+  };
 }
 
 export function sheetPointFromClient(canvas: HTMLCanvasElement, clientX: number, clientY: number, artboardAngle = 0): { x: number; y: number } {
   const rect = canvas.getBoundingClientRect();
-  const a = radians(artboardAngle); const cos = Math.abs(Math.cos(a)); const sin = Math.abs(Math.sin(a));
-  const cssWidth = rect.width * cos + rect.height * sin;
-  const cssHeight = rect.height * cos + rect.width * sin;
-  const dx = clientX - (rect.left + rect.width / 2); const dy = clientY - (rect.top + rect.height / 2);
-  const localX = dx * Math.cos(a) + dy * Math.sin(a);
-  const localY = -dx * Math.sin(a) + dy * Math.cos(a);
+  const vx = (clientX - rect.left) * SHEET_WIDTH / (rect.width || SHEET_WIDTH);
+  const vy = (clientY - rect.top) * SHEET_HEIGHT / (rect.height || SHEET_HEIGHT);
+  const a = radians(artboardAngle);
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const dx = vx - SHEET_WIDTH / 2;
+  const dy = vy - SHEET_HEIGHT / 2;
   return {
-    x: (localX + cssWidth / 2) * SHEET_WIDTH / (cssWidth || SHEET_WIDTH),
-    y: (localY + cssHeight / 2) * SHEET_HEIGHT / (cssHeight || SHEET_HEIGHT),
+    x: SHEET_WIDTH / 2 + dx * cos + dy * sin,
+    y: SHEET_HEIGHT / 2 - dx * sin + dy * cos,
   };
 }
 
 export function getSelectedRotateHandle(glyph: PlacedGlyph): { x: number; y: number } {
-  const distance = Math.max(glyph.ascent, glyph.fontSize * .7) + 22;
-  return { x: glyph.x - Math.sin(glyph.angle) * distance, y: glyph.y - Math.cos(glyph.angle) * distance };
+  const distance = Math.max(glyph.ascent, glyph.fontSize * 0.7) + 22;
+  const midX = glyph.width / 2;
+  return {
+    x: glyph.x + midX * Math.cos(glyph.angle) + distance * Math.sin(glyph.angle),
+    y: glyph.y + midX * Math.sin(glyph.angle) - distance * Math.cos(glyph.angle),
+  };
 }
 
 export function isPointNear(ax: number, ay: number, bx: number, by: number, radius = 12): boolean {
@@ -217,7 +403,8 @@ export function hitTestGlyph(layout: DirectionalLayout, x: number, y: number): P
     const glyph = layout.glyphs[i]; if (glyph.char.trim() === '') continue;
     const dx = x - glyph.x; const dy = y - glyph.y;
     const ca = Math.cos(-glyph.angle); const sa = Math.sin(-glyph.angle);
-    const lx = dx * ca - dy * sa; const ly = dx * sa + dy * ca;
+    const lx = (dx * ca - dy * sa) / (glyph.scaleX || 1);
+    const ly = (dx * sa + dy * ca) / (glyph.scaleY || 1);
     if (lx >= -2 && lx <= glyph.width + 2 && ly >= -glyph.ascent && ly <= glyph.descent) return glyph;
   }
   return null;

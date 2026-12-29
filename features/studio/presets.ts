@@ -5,8 +5,8 @@ export type StudioPreset = { id: string; name: string; tag: string; summary: str
 const base: Design = {
   ...DEFAULT_DESIGN,
   text: 'LOVE\nIN MOTION',
-  font: 'inter',
-  weight: 800,
+  font: 'Inter',
+  weight: 700,
   size: 72,
   tracking: 1,
   leading: 1.15,
@@ -29,11 +29,11 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     background: 'ink', color: '#f6f5ef', frameGuides: 'none', accentElement: 'circle',
   }),
   preset('vertical-spine', 'Vertical spine', 'VERTICAL', 'An upright vertical setting borrows the cadence of a printed spine.', {
-    text: 'LOVE TYPOGRAPHY', direction: 'vertical', verticalMode: 'stacked', size: 34, leading: 1.25, tracking: 2,
+    text: 'LOVE\nTYPOGRAPHY', direction: 'vertical', verticalMode: 'cjk', size: 32, leading: 1.12, tracking: 2,
     background: 'sand', color: '#151513', frameGuides: 'crop', accentElement: 'hairline-frame',
   }),
   preset('mirror-poem', 'Mirror poem', 'MIRROR', 'A split line reflects its second half across a central poetic axis.', {
-    text: 'LOVE / EVOL', direction: 'mirror', mirrorMode: 'split', size: 62, tracking: 1,
+    text: 'LOVE / EVOL', direction: 'mirror', mirrorMode: 'axis', size: 62, tracking: 1,
     background: 'paper', color: '#ff5325', frameGuides: 'margins', accentElement: 'underline',
   }),
   preset('tilted-poster', 'Tilted poster line', 'ANGLED', 'A single rising baseline adds tension while keeping the phrase readable.', {
@@ -45,7 +45,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     background: 'sand', color: '#1d4ed8', frameGuides: 'all', accentElement: 'rule-bar',
   }),
   preset('side-stack-bill', 'Side-stack bill', 'STACK', 'Rotated word columns create the tall silhouette of a compact poster bill.', {
-    text: 'TYPE / MAKES / SPACE', direction: 'stack', stackOrientation: 'sideways', stackGap: 92, size: 48,
+    text: 'TYPE / MAKES / SPACE', direction: 'stack', stackOrientation: 'ccw', stackGap: 36, size: 48,
     background: 'ink', color: '#ff5325', frameGuides: 'crop', accentElement: 'hairline-frame',
   }),
   preset('mad-grid-free', 'Designer mad grid', 'FREE', 'A controlled scatter lets individual letters break from the baseline.', {
