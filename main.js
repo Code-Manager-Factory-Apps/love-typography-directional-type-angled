@@ -12,19 +12,28 @@ import { requestUpgrade } from './shared/entitlements.ts';
 const h = React.createElement;
 
 const ROUTES = {
-  home: { label: 'Home', title: 'TypoLab — Typography, learned by doing' },
-  learn: { label: 'Learn', title: 'Learn — TypoLab' },
-  gallery: { label: 'Gallery', title: 'Gallery — TypoLab' },
-  studio: { label: 'Studio', title: 'Studio — TypoLab' },
-  profile: { label: 'Profile', title: 'Profile — TypoLab' },
+  home: { label: 'Home', title: 'Love Typography — Typography: learn, practise, research.' },
+  learn: { label: 'Learn', title: 'Learn — Love Typography' },
+  practise: { label: 'Practise', title: 'Practise — Love Typography' },
+  research: { label: 'Research', title: 'Research — Love Typography' },
+  profile: { label: 'Profile', title: 'Profile — Love Typography' },
+};
+
+const ROUTE_ALIASES = {
+  home: 'home',
+  learn: 'learn',
+  practise: 'practise',
+  practice: 'practise',
+  studio: 'practise',
+  research: 'research',
+  gallery: 'research',
+  profile: 'profile',
 };
 
 const NAV_ITEMS = [
-  { key: 'home', href: '#home', label: 'Home' },
   { key: 'learn', href: '#learn', label: 'Learn' },
-  { key: 'gallery', href: '#gallery', label: 'Gallery' },
-  { key: 'studio', href: '#studio', label: 'Studio' },
-  { key: 'profile', href: '#profile', label: 'Profile' },
+  { key: 'practise', href: '#practise', label: 'Practise' },
+  { key: 'research', href: '#research', label: 'Research' },
 ];
 
 function parseHash(rawHash) {
@@ -34,10 +43,12 @@ function parseHash(rawHash) {
   }
   const slashIndex = cleaned.indexOf('/');
   const head = (slashIndex === -1 ? cleaned : cleaned.slice(0, slashIndex)).toLowerCase();
-  const tail = slashIndex === -1 ? undefined : decodeURIComponent(cleaned.slice(slashIndex + 1));
+  const rawTail = slashIndex === -1 ? undefined : cleaned.slice(slashIndex + 1);
+  const tail = rawTail ? decodeURIComponent(rawTail) : undefined;
 
-  if (head in ROUTES) {
-    return { route: head, param: tail || undefined };
+  const route = ROUTE_ALIASES[head];
+  if (route) {
+    return { route, param: tail || undefined };
   }
   return { route: 'home', param: undefined };
 }
@@ -46,10 +57,15 @@ function renderRoute({ route, param }) {
   switch (route) {
     case 'learn':
       return h(Learn, { key: `learn:${param || ''}`, id: param });
-    case 'gallery':
-      return h(Gallery, { key: 'gallery' });
-    case 'studio':
-      return h(Studio, { key: `studio:${param || ''}`, boardId: param });
+    case 'research':
+      return h(Gallery, { key: 'research' });
+    case 'practise': {
+      if (param && param.startsWith('preset:')) {
+        const presetId = param.slice('preset:'.length) || undefined;
+        return h(Studio, { key: `practise:preset:${presetId || ''}`, presetId });
+      }
+      return h(Studio, { key: `practise:${param || ''}`, boardId: param });
+    }
     case 'profile':
       return h(Profile, { key: 'profile' });
     case 'home':
@@ -145,8 +161,8 @@ function App() {
         { className: 'wrap site-header-inner' },
         h(
           'a',
-          { className: 'brand-mark', href: '#home', 'aria-label': 'TypoLab home' },
-          'TypoLab',
+          { className: 'brand-mark', href: '#home', 'aria-label': 'Love Typography home' },
+          'Love Typography',
           h('span', null, '.')
         ),
         h(
@@ -199,7 +215,7 @@ function App() {
           h(
             'p',
             { className: 'footer-note' },
-            'TypoLab v1 is free and open for learning, inspection, and studio practice. Specimen typefaces are loaded from Google Fonts under open licenses.'
+            'Love Typography v1 is free and open for learning, inspection, and studio practice. Specimen typefaces are loaded from Google Fonts under open licenses.'
           )
         ),
         h(
@@ -254,7 +270,7 @@ function App() {
           h(
             'div',
             null,
-            h('p', { className: 'kicker' }, 'Launch edition · v1'),
+            h('p', { className: 'kicker' }, 'Love Typography · Launch edition v1'),
             h('h2', { id: 'upgrade-title' }, 'Everything is free right now')
           ),
           h(
