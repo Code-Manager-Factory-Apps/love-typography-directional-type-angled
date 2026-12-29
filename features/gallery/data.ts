@@ -9,6 +9,18 @@ export type Concept =
   | 'pairing'
   | 'micro-typography';
 
+export type DirectionTag = 'angled' | 'radial' | 'vertical' | 'mirror' | 'cascade' | 'stack' | 'straight';
+
+export const DIRECTION_TAGS: readonly { id: DirectionTag; label: string }[] = [
+  { id: 'straight', label: 'Straight' },
+  { id: 'angled', label: 'Angled' },
+  { id: 'radial', label: 'Radial' },
+  { id: 'vertical', label: 'Vertical' },
+  { id: 'mirror', label: 'Mirror' },
+  { id: 'cascade', label: 'Cascade' },
+  { id: 'stack', label: 'Stack' },
+];
+
 export const CONCEPTS: readonly { id: Concept; label: string }[] = [
   { id: 'hierarchy', label: 'Hierarchy' },
   { id: 'kerning', label: 'Kerning' },
@@ -23,6 +35,8 @@ export type Specimen = {
   number: string;
   title: string;
   concept: Concept;
+  direction: DirectionTag;
+  presetId?: string;
   level: Level;
   fontId: string;
   weight: number;
@@ -47,7 +61,13 @@ export type Specimen = {
       | 'pairing-editorial'
       | 'pairing-technical'
       | 'tabular'
-      | 'hanging';
+      | 'hanging'
+      | 'direction-angled'
+      | 'direction-radial'
+      | 'direction-vertical'
+      | 'direction-mirror'
+      | 'direction-cascade'
+      | 'direction-stack';
     kicker: string;
     headline: string;
     subline?: string;
@@ -78,6 +98,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '01',
     title: 'Scale by Ratio',
     concept: 'hierarchy',
+    direction: 'straight',
     level: 'Beginner',
     fontId: 'Inter',
     weight: 700,
@@ -100,6 +121,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '02',
     title: 'Editorial Cascade',
     concept: 'hierarchy',
+    direction: 'cascade',
     level: 'Intermediate',
     fontId: 'DM Serif Display',
     weight: 400,
@@ -121,6 +143,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '03',
     title: 'Diagonal Pairings',
     concept: 'kerning',
+    direction: 'angled',
     level: 'Beginner',
     fontId: 'Playfair Display',
     weight: 700,
@@ -143,6 +166,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '04',
     title: 'All-Caps Tracking',
     concept: 'kerning',
+    direction: 'straight',
     level: 'Intermediate',
     fontId: 'Space Grotesk',
     weight: 700,
@@ -164,6 +188,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '05',
     title: 'Modular Column',
     concept: 'grid',
+    direction: 'straight',
     level: 'Intermediate',
     fontId: 'Work Sans',
     weight: 500,
@@ -185,6 +210,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '06',
     title: 'Swiss Baseline',
     concept: 'grid',
+    direction: 'straight',
     level: 'Expert',
     fontId: 'Source Sans 3',
     weight: 600,
@@ -207,6 +233,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '07',
     title: 'Thick & Hairline',
     concept: 'contrast',
+    direction: 'straight',
     level: 'Beginner',
     fontId: 'Playfair Display',
     weight: 400,
@@ -228,6 +255,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '08',
     title: 'Slab vs. Ink',
     concept: 'contrast',
+    direction: 'straight',
     level: 'Intermediate',
     fontId: 'Arvo',
     weight: 700,
@@ -249,6 +277,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '09',
     title: 'Serif Meets UI',
     concept: 'pairing',
+    direction: 'straight',
     level: 'Beginner',
     fontId: 'Libre Baskerville',
     weight: 700,
@@ -272,6 +301,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '10',
     title: 'Humanist & Mono',
     concept: 'pairing',
+    direction: 'straight',
     level: 'Expert',
     fontId: 'Lora',
     weight: 600,
@@ -296,6 +326,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '11',
     title: 'Tabular Figures',
     concept: 'micro-typography',
+    direction: 'straight',
     level: 'Expert',
     fontId: 'Space Mono',
     weight: 700,
@@ -317,6 +348,7 @@ export const SPECIMENS: readonly Specimen[] = [
     number: '12',
     title: 'Hanging Quotes & Dashes',
     concept: 'micro-typography',
+    direction: 'straight',
     level: 'Expert',
     fontId: 'Roboto Slab',
     weight: 400,
@@ -333,6 +365,42 @@ export const SPECIMENS: readonly Specimen[] = [
       body: 'Use true em-dashes (—) for breaks and en-dashes (–) for numeric ranges.',
       meta: 'Hanging punctuation · 400',
     },
+  },
+  {
+    id: 'tilted-poster-line', number: '13', title: 'Tilted Poster Line', concept: 'contrast', direction: 'angled', presetId: 'tilted-poster',
+    level: 'Intermediate', fontId: 'Space Grotesk', weight: 700, creditName: 'Space Grotesk · Google Fonts', creditUrl: catalogUrl('Space Grotesk'),
+    why: 'A controlled rising baseline adds urgency and forward motion while the short phrase stays instantly readable.', surface: 'ink', span: '6', accentMark: true,
+    composition: { kind: 'direction-angled', kicker: 'BASELINE / +12°', headline: 'MOVE WITH INTENT', subline: 'A small tilt gives a static headline momentum.', meta: 'Tilted poster · 700' },
+  },
+  {
+    id: 'ring-specimen', number: '14', title: 'Ring Specimen', concept: 'hierarchy', direction: 'radial', presetId: 'ring-specimen',
+    level: 'Expert', fontId: 'DM Serif Display', weight: 400, creditName: 'DM Serif Display · Google Fonts', creditUrl: catalogUrl('DM Serif Display'),
+    why: 'A circular reading path turns the center into a deliberate pause and makes the phrase feel ceremonial.', surface: 'paper', span: '6',
+    composition: { kind: 'direction-radial', kicker: 'TYPE ON A CIRCULAR PATH', headline: 'FORM • SPACE • FORM • SPACE', subline: 'A full ring gives the eye a continuous route.', meta: 'Radial · 360° sweep' },
+  },
+  {
+    id: 'vertical-spine', number: '15', title: 'Vertical Spine', concept: 'grid', direction: 'vertical', presetId: 'vertical-spine',
+    level: 'Intermediate', fontId: 'Playfair Display', weight: 700, creditName: 'Playfair Display · Google Fonts', creditUrl: catalogUrl('Playfair Display'),
+    why: 'Upright stacked letters create a narrow vertical axis that reads like a book spine and preserves glyph shape.', surface: 'ink', span: '5', accentMark: true,
+    composition: { kind: 'direction-vertical', kicker: 'TOP TO BOTTOM / UPRIGHT GLYPHS', headline: 'TYPE', subline: 'A vertical spine uses the page edge as a strong rail.', meta: 'Vertical · stacked glyphs' },
+  },
+  {
+    id: 'mirror-poem', number: '16', title: 'Mirror Poem', concept: 'contrast', direction: 'mirror', presetId: 'mirror-poem',
+    level: 'Expert', fontId: 'Libre Baskerville', weight: 700, creditName: 'Libre Baskerville · Google Fonts', creditUrl: catalogUrl('Libre Baskerville'),
+    why: 'Reflection makes the center seam visible; the repeated forms turn symmetry into the subject of the line.', surface: 'paper', span: '7',
+    composition: { kind: 'direction-mirror', kicker: 'REFLECTION / VERTICAL AXIS', headline: 'ECHO', subline: 'Two halves meet across a measured central seam.', meta: 'Mirror poem · split axis' },
+  },
+  {
+    id: 'diagonal-cascade', number: '17', title: 'Diagonal Cascade', concept: 'hierarchy', direction: 'cascade', presetId: 'diagonal-cascade',
+    level: 'Intermediate', fontId: 'Inter', weight: 700, creditName: 'Inter · Google Fonts', creditUrl: catalogUrl('Inter'),
+    why: 'Repeated steps make each word a beat in a descending sequence, adding rhythm without losing the reading order.', surface: 'ink', span: '6', accentMark: true,
+    composition: { kind: 'direction-cascade', kicker: 'WORD / STEP / WORD / STEP', headline: 'ONE\nTWO\nTHREE', subline: 'Each line advances along a deliberate diagonal.', meta: 'Cascade · stepped baseline' },
+  },
+  {
+    id: 'side-stack-bill', number: '18', title: 'Side-Stack Bill', concept: 'grid', direction: 'stack', presetId: 'side-stack-bill',
+    level: 'Intermediate', fontId: 'Arvo', weight: 700, creditName: 'Arvo · Google Fonts', creditUrl: catalogUrl('Arvo'),
+    why: 'A rotated word column compresses a loud message into a slim strip that can anchor a poster edge.', surface: 'paper', span: '5',
+    composition: { kind: 'direction-stack', kicker: 'ROTATED WORDS / SIDE COLUMN', headline: 'LOUD\nTYPE', subline: 'The narrow column keeps the poster field open.', meta: 'Side-stack · rotated column' },
   },
 ];
 

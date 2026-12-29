@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { checkEntitlement, requestUpgrade } from '../../shared/entitlements.ts';
 import { loadFont } from '../../shared/fonts.ts';
 import { LEVELS } from '../../shared/storage.ts';
-import { CONCEPTS, READING_RAIL, SPECIMENS } from './data.ts';
+import { CONCEPTS, DIRECTION_TAGS, READING_RAIL, SPECIMENS } from './data.ts';
 import './gallery.css';
 
 const FALLBACK_STACK = '"Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -119,6 +119,55 @@ function renderSpecimenArt(item, primaryFamily, secondaryFamily) {
         </div>
       );
 
+    case 'direction-angled':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-angled" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <p>{composition.headline}</p>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+    case 'direction-radial':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-radial" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <div className="gallery-ring"><span>{composition.headline}</span></div>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+    case 'direction-vertical':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-vertical" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <p aria-label={composition.headline}>{composition.headline.split('').map((letter, index) => <span key={`${letter}-${index}`}>{letter}</span>)}</p>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+    case 'direction-mirror':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-mirror" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <div className="gallery-mirror-word"><span>{composition.headline.slice(0, 2)}</span><i aria-hidden="true" /><span>{composition.headline.slice(2)}</span></div>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+    case 'direction-cascade':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-cascade-steps" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <div>{composition.headline.split('\n').map((line, index) => <span key={line} style={{ '--step': index }}>{line}</span>)}</div>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+    case 'direction-stack':
+      return (
+        <div className="gallery-art gallery-direction-art gallery-art-stack" style={primaryStyle}>
+          <span className="gallery-art-kicker">{composition.kicker}</span>
+          <div>{composition.headline.split('\n').map((line) => <span key={line}>{line}</span>)}</div>
+          {composition.subline && <span className="gallery-art-sub">{composition.subline}</span>}
+        </div>
+      );
+
     case 'pairing-editorial':
     case 'pairing-technical':
       return (
@@ -150,6 +199,7 @@ function renderSpecimenArt(item, primaryFamily, secondaryFamily) {
 export default function Gallery() {
   const [levelFilter, setLevelFilter] = useState('All');
   const [conceptFilter, setConceptFilter] = useState('All');
+  const [directionFilter, setDirectionFilter] = useState('All');
   const [faces, setFaces] = useState(() => {
     const initial = {};
     for (const [key] of ALL_FONT_PAIRS) {
@@ -207,11 +257,12 @@ export default function Gallery() {
     return availableSpecimens.filter((item) => {
       const levelOk = levelFilter === 'All' || item.level === levelFilter;
       const conceptOk = conceptFilter === 'All' || item.concept === conceptFilter;
-      return levelOk && conceptOk;
+      const directionOk = directionFilter === 'All' || item.direction === directionFilter;
+      return levelOk && conceptOk && directionOk;
     });
-  }, [availableSpecimens, levelFilter, conceptFilter]);
+  }, [availableSpecimens, levelFilter, conceptFilter, directionFilter]);
 
-  const isFiltered = levelFilter !== 'All' || conceptFilter !== 'All';
+  const isFiltered = levelFilter !== 'All' || conceptFilter !== 'All' || directionFilter !== 'All';
 
   const failedPairs = useMemo(
     () => ALL_FONT_PAIRS.filter(([key]) => faces[key]?.status === 'error'),
@@ -221,6 +272,7 @@ export default function Gallery() {
   function clearFilters(restoreFocus = false) {
     setLevelFilter('All');
     setConceptFilter('All');
+    setDirectionFilter('All');
     if (restoreFocus && levelAllRef.current) {
       levelAllRef.current.focus();
     }
@@ -243,14 +295,14 @@ export default function Gallery() {
   return (
     <section id="gallery" aria-labelledby="gallery-title">
       <header className="gallery-masthead">
-        <p className="kicker">GALLERY / CURATED SPECIMEN WALL</p>
+        <p className="kicker">RESEARCH / CURATED SPECIMEN WALL</p>
         <h1 id="gallery-title">
           Type in use,
           <br />
           closely read.
         </h1>
         <p className="gallery-deck">
-          Twelve live specimens set in open-licensed faces. Filter by concept or level to study what each typographic decision does.
+          Eighteen live specimens set in open-licensed faces. Filter by level, concept, or direction to study what each typographic decision does.
         </p>
       </header>
 
@@ -281,6 +333,14 @@ export default function Gallery() {
                   {level}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="gallery-filter-group">
+            <span className="kicker" id="gallery-direction-label">Direction</span>
+            <div className="gallery-chips gallery-direction-chips" role="group" aria-labelledby="gallery-direction-label">
+              <button type="button" className="chip" data-direction-filter="All" aria-pressed={directionFilter === 'All'} onClick={() => setDirectionFilter('All')}>All</button>
+              {DIRECTION_TAGS.map((direction) => <button key={direction.id} type="button" className="chip" data-direction-filter={direction.id} aria-pressed={directionFilter === direction.id} onClick={() => setDirectionFilter(direction.id)}>{direction.label}</button>)}
             </div>
           </div>
 
@@ -337,11 +397,8 @@ export default function Gallery() {
       {filteredSpecimens.length === 0 ? (
         <div className="gallery-empty" role="status">
           <p className="kicker">NO MATCHING SPECIMENS</p>
-          <h2>No prints match both filters.</h2>
-          <p>
-            No specimen combines <strong>{levelFilter}</strong> with{' '}
-            <strong>{conceptLabelMap[conceptFilter] ?? conceptFilter}</strong>. Clear the filters to return to the full wall.
-          </p>
+          <h2>No prints match these filters.</h2>
+          <p>No specimen matches the selected level, concept, and direction. Clear the filters to return to the full wall.</p>
           <button type="button" className="btn" onClick={() => clearFilters(true)}>
             Clear filters
           </button>
@@ -374,12 +431,13 @@ export default function Gallery() {
               <article
                 key={item.id}
                 className={`gallery-print gallery-surface-${item.surface} gallery-span-${item.span}`}
+                data-direction={item.direction}
               >
                 <div className="gallery-print-head">
                   <span className="gallery-print-num">
                     {item.number} / {conceptLabelMap[item.concept]}
                   </span>
-                  <span className="gallery-print-level">{item.level}</span>
+                  <span className="gallery-print-tags"><span className="gallery-print-level">{item.level}</span><span className="gallery-direction-tag">{DIRECTION_TAGS.find((tag) => tag.id === item.direction)?.label}</span></span>
                 </div>
 
                 {item.accentMark && <span className="gallery-accent-mark" aria-hidden="true" />}
@@ -438,6 +496,7 @@ export default function Gallery() {
                   >
                     {item.creditName} <span aria-hidden="true">↗</span>
                   </a>
+                  {item.presetId && <a className="gallery-practise-link" href={`#practise/preset:${item.presetId}`}>Practise in Studio <span aria-hidden="true">↗</span></a>}
                 </footer>
               </article>
             );
